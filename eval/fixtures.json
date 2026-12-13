@@ -1,0 +1,146 @@
+[
+  {
+    "id": "http-assertion-repeat",
+    "initial": {"log": ["setup complete", "AssertionError: expected HTTP 200, got 500", "1 test failed"], "label": "test_failure", "evidence": [2, 3]},
+    "rerun": {"outcome": "failure", "log": ["retry started", "AssertionError: expected HTTP 200, got 500"], "label": "test_failure", "evidence": [2]},
+    "status": "repeated_failure"
+  },
+  {
+    "id": "pytest-blank-line-pass",
+    "initial": {"log": ["pytest collected 9 items", "", "E   assert response.total == 9", "E    +  where response.total = 10"], "label": "test_failure", "evidence": [3, 4]},
+    "rerun": {"outcome": "pass"},
+    "status": "passed_on_rerun"
+  },
+  {
+    "id": "jest-snapshot-timeout",
+    "initial": {"log": ["PASS src/list.test.ts", "FAIL src/card.test.ts", "Snapshot name: Card renders empty state", "Expected: Save draft; Received: Publish draft"], "label": "test_failure", "evidence": [2, 4]},
+    "rerun": null,
+    "status": "needs_review"
+  },
+  {
+    "id": "java-assertion-then-import-error",
+    "initial": {"log": ["Running UserServiceTest", "org.opentest4j.AssertionFailedError: expected: <active> but was: <pending>"], "label": "test_failure", "evidence": [2]},
+    "rerun": {"outcome": "failure", "log": ["loading the test plugin", "ModuleNotFoundError: No module named 'ci_support'"], "label": "dependency_error", "evidence": [2]},
+    "status": "needs_review"
+  },
+  {
+    "id": "go-failing-comparison-pass",
+    "initial": {"log": ["=== RUN   TestInvoiceTotal", "    invoice_test.go:48: got 141, want 140", "--- FAIL: TestInvoiceTotal (0.00s)"], "label": "test_failure", "evidence": [2, 3]},
+    "rerun": {"outcome": "pass"},
+    "status": "passed_on_rerun"
+  },
+  {
+    "id": "browser-test-then-unclear",
+    "initial": {"log": ["Playwright running on chromium", "AssertionError: expected checkout button to be visible", "1 test failed"], "label": "test_failure", "evidence": [2, 3]},
+    "rerun": {"outcome": "failure", "log": ["Playwright started", "process exited with code 1"], "label": "unknown", "evidence": []},
+    "status": "needs_review"
+  },
+  {
+    "id": "python-missing-module-repeat",
+    "initial": {"log": ["loading test helpers", "ModuleNotFoundError: No module named 'payments_sdk'"], "label": "dependency_error", "evidence": [2]},
+    "rerun": {"outcome": "failure", "log": ["installing from requirements.txt", "ERROR: No matching distribution found for payments-sdk==4.0"], "label": "dependency_error", "evidence": [2]},
+    "status": "repeated_failure"
+  },
+  {
+    "id": "npm-package-missing-pass",
+    "initial": {"log": ["npm ci", "npm ERR! 404 '@example/theme@3.1.0' is not in this registry", "npm ERR! A complete log is available locally"], "label": "dependency_error", "evidence": [2]},
+    "rerun": {"outcome": "pass"},
+    "status": "passed_on_rerun"
+  },
+  {
+    "id": "maven-artifact-timeout",
+    "initial": {"log": ["[INFO] Scanning for projects", "[ERROR] Could not resolve dependencies for project api", "[ERROR] Could not find artifact example:wire-codec:jar:9.0"], "label": "dependency_error", "evidence": [2, 3]},
+    "rerun": null,
+    "status": "needs_review"
+  },
+  {
+    "id": "dependency-conflict-then-disconnect",
+    "initial": {"log": ["resolving packages", "ResolutionImpossible: plugin-x requires parser<3; our lock pins parser==3.2"], "label": "dependency_error", "evidence": [2]},
+    "rerun": {"outcome": "failure", "log": ["step started", "runner disconnected before dependency installation"], "label": "runner_error", "evidence": [2]},
+    "status": "needs_review"
+  },
+  {
+    "id": "pip-no-distribution-pass",
+    "initial": {"log": ["Python 3.12 selected", "ERROR: No matching distribution found for example-wheel==2.4"], "label": "dependency_error", "evidence": [2]},
+    "rerun": {"outcome": "pass"},
+    "status": "passed_on_rerun"
+  },
+  {
+    "id": "cargo-registry-timeout",
+    "initial": {"log": ["Updating registry index", "error: failed to download dependency smallvec v1.14.0: registry returned 403"], "label": "dependency_error", "evidence": [2]},
+    "rerun": null,
+    "status": "needs_review"
+  },
+  {
+    "id": "runner-lost-repeat",
+    "initial": {"log": ["build started", "runner lost contact with the controller; job cancelled"], "label": "runner_error", "evidence": [2]},
+    "rerun": {"outcome": "failure", "log": ["job assigned to runner-03", "runner disconnected during checkout"], "label": "runner_error", "evidence": [2]},
+    "status": "repeated_failure"
+  },
+  {
+    "id": "disk-full-pass",
+    "initial": {"log": ["extracting build cache", "tar: /runner/work/cache: Cannot write: No space left on device"], "label": "runner_error", "evidence": [2]},
+    "rerun": {"outcome": "pass"},
+    "status": "passed_on_rerun"
+  },
+  {
+    "id": "runner-oom-timeout",
+    "initial": {"log": ["ci-agent started job v317", "kernel: cgroup memory limit exceeded; killing CI agent", "job stopped before tests started"], "label": "runner_error", "evidence": [2, 3]},
+    "rerun": null,
+    "status": "needs_review"
+  },
+  {
+    "id": "evicted-runner-then-assertion",
+    "initial": {"log": ["Waiting for test results", "Runner pod evicted by node drain; job terminated"], "label": "runner_error", "evidence": [2]},
+    "rerun": {"outcome": "failure", "log": ["tests started", "AssertionError: expected 3 rows, received 2"], "label": "test_failure", "evidence": [2]},
+    "status": "needs_review"
+  },
+  {
+    "id": "cleanup-after-test-failure",
+    "initial": {"log": ["AssertionError: expected 'ready', got 'busy'", "1 test failed, job marked failed", "runner disconnected during post-job cleanup"], "label": "test_failure", "evidence": [1, 2]},
+    "rerun": {"outcome": "failure", "log": ["TestWidgetWait", "AssertionError: expected 'ready', got 'busy'"], "label": "test_failure", "evidence": [2]},
+    "status": "repeated_failure"
+  },
+  {
+    "id": "unknown-then-runner",
+    "initial": {"log": ["starting custom step", "command exited with code 1"], "label": "unknown", "evidence": []},
+    "rerun": {"outcome": "failure", "log": ["retry scheduled", "runner disconnected while starting the step"], "label": "runner_error", "evidence": [2]},
+    "status": "needs_review"
+  },
+  {
+    "id": "independent-parallel-failures",
+    "initial": {"log": ["parallel build stages reported two failures", "[test] AssertionError: expected 1, got 0", "[package] ModuleNotFoundError: No module named 'bundle'"], "label": "unknown", "evidence": [2, 3]},
+    "rerun": {"outcome": "failure", "log": ["[package] ModuleNotFoundError: No module named 'bundle'"], "label": "dependency_error", "evidence": [1]},
+    "status": "needs_review"
+  },
+  {
+    "id": "recovered-runner-warning",
+    "initial": {"log": ["runner disconnected; reconnect succeeded", "installation resumed on the same runner", "ERROR: No matching distribution found for cache-utils==7"], "label": "dependency_error", "evidence": [3]},
+    "rerun": {"outcome": "pass"},
+    "status": "passed_on_rerun"
+  },
+  {
+    "id": "wrapper-exit-timeout",
+    "initial": {"log": ["exec ./build.sh", "build failed with exit code 2"], "label": "unknown", "evidence": []},
+    "rerun": null,
+    "status": "needs_review"
+  },
+  {
+    "id": "ambiguous-network-late-pass",
+    "initial": {"log": ["[worker] connection closed; step ended without a result", "remote target and step name unavailable"], "label": "unknown", "evidence": [1]},
+    "rerun": {"outcome": "pass", "delay": 60},
+    "status": "needs_review"
+  },
+  {
+    "id": "stale-assertion-runner-repeat",
+    "initial": {"log": ["cached output from yesterday: AssertionError: expected 2, got 1", "today: runner lost before the first step"], "label": "runner_error", "evidence": [2]},
+    "rerun": {"outcome": "failure", "log": ["runner assigned", "runner disconnected before the first step"], "label": "runner_error", "evidence": [2]},
+    "status": "repeated_failure"
+  },
+  {
+    "id": "recovered-install-warning",
+    "initial": {"log": ["ERROR: No matching distribution found for sample==1.2 on mirror A", "install succeeded using mirror B", "AssertionError: expected authenticated response", "1 test failed"], "label": "test_failure", "evidence": [3, 4]},
+    "rerun": {"outcome": "pass"},
+    "status": "passed_on_rerun"
+  }
+]

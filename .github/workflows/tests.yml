@@ -2,10 +2,17 @@ name: Test
 on: [push, pull_request]
 jobs:
   test:
+    strategy:
+      matrix:
+        python: ["3.10", "3.12", "3.14"]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install .
       - run: python -m unittest discover -s tests -v
+      - run: python evaluate.py > /dev/null
+      - run: ci-failure-inbox --help
+        working-directory: ${{ runner.temp }}
