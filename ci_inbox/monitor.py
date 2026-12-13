@@ -26,6 +26,12 @@ CREATE TABLE IF NOT EXISTS activity (
     PRIMARY KEY(repository, kind, ref)
 );
 CREATE INDEX IF NOT EXISTS activity_time ON activity(occurred DESC);
+CREATE TABLE IF NOT EXISTS activity_commits (
+    repository TEXT NOT NULL COLLATE NOCASE, kind TEXT NOT NULL, ref TEXT NOT NULL,
+    head TEXT NOT NULL, base TEXT NOT NULL, attempt INTEGER NOT NULL,
+    PRIMARY KEY(repository, kind, ref)
+);
+CREATE INDEX IF NOT EXISTS activity_head ON activity_commits(repository, head, kind);
 CREATE TABLE IF NOT EXISTS pr_reviews (
     repository TEXT NOT NULL COLLATE NOCASE, number INTEGER NOT NULL,
     provider TEXT NOT NULL, model TEXT NOT NULL, revision TEXT NOT NULL,
@@ -92,7 +98,8 @@ def pull(pr):
     if state == "open" and pr.get("draft"):
         state = "draft"
     return ("pull", str(pr["number"]), pr["title"], pr["user"]["login"],
-            pr["head"]["ref"], state, epoch(pr["updated_at"]))
+            pr["head"]["ref"], state, epoch(pr["updated_at"]),
+            pr["head"].get("sha"), (pr.get("base") or {}).get("sha"), 0)
 
 
 def push(data, actor, when):
@@ -108,7 +115,8 @@ def push(data, actor, when):
 def workflow(run):
     return ("run", str(run["id"]), run.get("name") or run.get("display_title") or "Workflow",
             (run.get("actor") or {}).get("login", "unknown"), run.get("head_branch") or "",
-            run.get("conclusion") or run["status"], epoch(run["updated_at"]))
+            run.get("conclusion") or run["status"], epoch(run["updated_at"]),
+            run.get("head_sha"), "", run.get("run_attempt") or 1)
 
 
 def snapshot(name):
@@ -136,7 +144,16 @@ def save_rows(db, name, rows):
             actor=excluded.actor,branch=excluded.branch,
             status=excluded.status,occurred=excluded.occurred
         WHERE excluded.occurred >= activity.occurred
-    """, [(name, *row) for row in rows])
+    """, [(name, *row[:7]) for row in rows])
+    for row in rows:
+        if len(row) != 10:
+            continue
+        kind, ref, _, _, _, _, stamp, head, base, attempt = row
+        # Preserve the same ordering rule as the activity upsert for late webhooks.
+        db.execute("""INSERT OR REPLACE INTO activity_commits
+                      SELECT repository,kind,ref,?,?,? FROM activity
+                      WHERE repository=? AND kind=? AND ref=? AND occurred=?""",
+                   (head or "", base or "", attempt, name, kind, ref, stamp))
 
 
 def register(db, name, scope):
@@ -169,6 +186,7 @@ def update(db, name, action, scope=None):
         if not repo:
             raise ValueError("Repository no longer connected.")
         if action == "disconnect":
+            db.execute("DELETE FROM activity_commits WHERE repository=?", (name,))
             db.execute("DELETE FROM pr_reviews WHERE repository=?", (name,))
             db.execute("DELETE FROM activity WHERE repository=?", (name,))
             db.execute("DELETE FROM repositories WHERE name=?", (name,))
@@ -255,14 +273,30 @@ def activity_event(db, kind, delivery, body, now):
     return 202, "Recorded"
 
 
+def commit_runs(db, name, head):
+    if not head:
+        return []
+    return [dict(row) for row in db.execute("""
+        SELECT a.ref,a.title,a.status,a.occurred,c.attempt FROM activity_commits c
+        JOIN activity a USING(repository,kind,ref)
+        WHERE c.repository=? AND c.kind='run' AND c.head=?
+        ORDER BY a.occurred DESC, a.ref DESC
+    """, (name, head))]
+
+
 def workspace(db, handle):
     repos = [dict(row) for row in db.execute("SELECT * FROM repositories ORDER BY name")]
     rows = db.execute("""
-        SELECT a.* FROM activity a JOIN repositories r ON r.name=a.repository
+        SELECT a.*, c.head, c.base FROM activity a JOIN repositories r ON r.name=a.repository
+        LEFT JOIN activity_commits c ON c.repository=a.repository AND c.kind=a.kind AND c.ref=a.ref
         WHERE r.scope='all' OR (lower(a.actor)=lower(?) AND (r.scope='mine' OR r.scope=a.kind))
         ORDER BY occurred DESC LIMIT 1000
     """, (handle,))
-    return {"repositories": repos, "activity": [dict(row) for row in rows]}
+    activity = [dict(row) for row in rows]
+    for row in activity:
+        if row["kind"] == "pull":
+            row["runs"] = commit_runs(db, row["repository"], row["head"])
+    return {"repositories": repos, "activity": activity}
 
 
 def seed_activity(db, now):

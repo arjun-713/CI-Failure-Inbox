@@ -101,6 +101,19 @@ class Monitoring(unittest.TestCase):
         with self.assertRaises(ValueError):
             monitor.sync(self.db, NAME)
 
+    def test_commit_tracking_ignores_other_commits_and_late_updates(self):
+        pr = dict(PR, head={"ref":"fix","sha":"abc"}, base={"sha":"base"})
+        run = dict(RUN, head_sha="abc", run_attempt=2, head_branch="fix")
+        with self.db:
+            monitor.save_rows(self.db, NAME, [monitor.pull(pr), monitor.workflow(run),
+                monitor.workflow(dict(run, id=42, head_sha="older")),
+                monitor.workflow(dict(run, head_sha="late", updated_at="2025-01-01T00:00:00Z"))])
+        row = next(row for row in self.rows() if row["kind"] == "pull")
+        self.assertEqual((row["head"],row["base"]), ("abc","base"))
+        self.assertEqual([(r["ref"],r["attempt"]) for r in row["runs"]], [("27",2)])
+        monitor.update(self.db, NAME, "disconnect")
+        self.assertFalse(monitor.commit_runs(self.db, NAME, "abc"))
+
     def test_import_from_failed_run_with_rerun_and_ambiguous_step(self):
         job = {"id": 1, "name": "Package", "run_attempt": 1, "run_id": 27, "conclusion": "failure",
                "steps": [{"name": "Check required jobs", "conclusion": "failure"}]}
