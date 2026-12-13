@@ -41,6 +41,26 @@ Public imports accept up to 500 jobs across attempts. They try to read public lo
 
 The default background worker runs locally. A different local GGUF file can be selected with `INBOX_GGUF="/path/to/model.gguf" ./run-local.sh start`. Use an instruction model compatible with llama.cpp, an 8,192-token context and structured output. Custom models are fingerprinted for review caching. An existing Ollama server can also supply the CLI worker. Use `--single-pass` on a model-backed worker to combine evidence selection and diagnosis in one request. The default worker keeps the two stages separate.
 
+### Send a failure brief to a local coding session
+
+Open **Incidents → Failure brief** to copy a short report as soon as the first diagnosis is ready. It contains the repository, commit, branch, failed job, diagnosis, up to three quoted lines and the GitHub job URL when available. CI tracking continues independently.
+
+1. In **Repositories → Connect agent**, choose a tool, the checkout path and a session ID. Choose **Ask before sending** or **Send automatically**. Run the generated command in the CI Failure Inbox project directory. For a custom database, include `--db PATH` before `pair`.
+2. The pairing command checks the checkout's GitHub origin and records the current branch and commit. Pair before the failure for automatic handoff. When using a fixed ID, pair again after a new commit. **Unlink** removes the binding. The browser can only select existing bindings.
+3. A waiting incident can go to a matching session with confirmation. Automatic sends require a unique match, a cited diagnosis from log evidence and no model fallback. Ambiguous matches stay manual. The relay checks for a clean, unchanged checkout and stops if the repository is paused, a rerun is pending or the incident has expired.
+
+The relay uses the account configured in the local CLI. The supported commands target a specific session with [Codex](https://developers.openai.com/codex/noninteractive/), [Claude Code](https://code.claude.com/docs/en/cli-reference), or [OpenCode](https://opencode.ai/docs/cli/commands/). The Cursor adapter expects `cursor-agent --print --resume` and is experimental. A CLI turn can use paid credits, send data to the tool’s provider and modify files under that tool's permissions. Enable automatic handoff only on trusted checkouts and builds. CI logs can contain untrusted text. The report contains no repair instructions, so the receiving agent may simply acknowledge it.
+
+For commit attribution across turns, configure the same local command on the `UserPromptSubmit` and `Stop` events in [Codex hooks](https://developers.openai.com/codex/hooks/) or [Claude Code hooks](https://code.claude.com/docs/en/hooks). Use absolute paths, replace `--session ID` with `--hook`, and target the correct workspace and checkout. For example, a hook command can use the following form.
+
+```sh
+/path/to/inbox/.venv/bin/python /path/to/inbox/inbox.py --db /path/to/inbox/inbox.sqlite pair --workspace WORKSPACE_ID --repo owner/project --agent codex --checkout /path/to/project --hook
+```
+
+The hook compares HEAD at the start and end of the turn for the same checkout and session. It ignores chat history and stores only routing metadata. Concurrent edits in a shared checkout can misattribute a commit. Use separate checkouts or explicit pairing in that case. Remove configured hooks to prevent future pairings.
+
+The relay records at most one handoff per repository and commit in a workspace. It runs separately from CI diagnosis and never retries an uncertain launch. A successful CLI exit does not establish that a fix succeeded. Check the agent's session and the CI outcome. This integration resumes a session through the CLI. Whether an already open editor refreshes depends on that tool.
+
 ### Optional PR review
 
 The first `./run-local.sh start` downloads and verifies [Qwen3.5 9B Q4_K_M](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF) (about 5.7 GB). The launcher serves it through llama.cpp on loopback port 9931. The worker and the PR reviewer share the model. Use `INBOX_MODEL_PROFILE=baseline` for the smaller Qwen2.5 0.5B CI profile, which disables local PR reviews.
@@ -163,3 +183,4 @@ These checks incur no OpenAI charges. Stop the running local model before launch
 | 7. Clerk and GitHub sign-in | Verified Clerk sessions, personal workspace isolation, and a public repository picker |
 | 8. Pull request reviews | Local Qwen reviews, opt-in GPT-6 Luna, revision history and side-by-side comparisons |
 | 9. CI failure tracking | Automatic intake of new PR failures, public log retrieval, restartable follow-up and one-pass versus two-stage diagnosis evaluation |
+| 10. Coding session handoff | Compact failure briefs, local session pairing, opt-in dispatch and duplicate suppression |

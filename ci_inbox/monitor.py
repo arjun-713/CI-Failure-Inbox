@@ -11,10 +11,10 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from agents import clean_fixture
-from ci_inbox import workspaces
+from ci_inbox import handoffs, workspaces
 
 
-SCHEMA = """
+SCHEMA = handoffs.SCHEMA + """
 CREATE TABLE IF NOT EXISTS repositories (
     name TEXT PRIMARY KEY COLLATE NOCASE, branch TEXT NOT NULL,
     scope TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0,
@@ -222,6 +222,8 @@ def update(db, name, action, scope=None):
         if not repo:
             raise ValueError("Repository no longer connected.")
         if action == "disconnect":
+            db.execute("DELETE FROM coding_sessions WHERE repository=?", (name,))
+            db.execute("DELETE FROM session_starts WHERE repository=?", (name,))
             db.execute("DELETE FROM ci_follow WHERE repository=?", (name,))
             db.execute("DELETE FROM ci_watch WHERE repository=?", (name,))
             db.execute("DELETE FROM activity_commits WHERE repository=?", (name,))

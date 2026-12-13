@@ -253,6 +253,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", default="inbox.sqlite")
     commands = parser.add_subparsers(dest="command", required=True)
+    from ci_inbox import handoffs
+    pair = commands.add_parser("pair", help="Connect a trusted checkout and coding session")
+    pair.add_argument("--workspace", required=True, help="Workspace identifier shown in Repositories")
+    pair.add_argument("--repo", required=True)
+    pair.add_argument("--checkout", required=True, type=Path)
+    pair.add_argument("--agent", choices=handoffs.TOOLS, required=True)
+    source = pair.add_mutually_exclusive_group(required=True)
+    source.add_argument("--session", help="Exact local coding session ID")
+    source.add_argument("--hook", action="store_true", help="Read session and commit hook metadata on stdin")
+    pair.add_argument("--auto", action="store_true", help="Allow one unattended agent turn per matched commit")
     event = commands.add_parser("event", help="Queue a fixture or a failed job log")
     event.add_argument("event_id")
     event.add_argument("case_id")
@@ -278,6 +288,8 @@ def main():
             add_model_options(sub)
     args = parser.parse_args()
     try:
+        if args.command == "pair":
+            return handoffs.pairing_command(args)
         if args.command in ("serve", "demo", "webhook"):
             from ci_inbox.server import serve
             if not 1 <= args.port <= 65535:

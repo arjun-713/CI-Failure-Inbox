@@ -194,6 +194,46 @@ function comparison(first, rerun) {
   return table;
 }
 
+function repairPanel(item) {
+  const {prompt,targets,request} = item.repair;
+  const copyPrompt = control("copy","Copy failure brief",()=>copy(prompt,"Copied"));
+  copyPrompt.append("Copy brief");
+  const details = node("details","repair",
+    node("summary","",icon("cpu"),"Failure brief", node("span","count",request ? request.status :
+      targets.length ? "Session matched" : "Copy available")));
+  details.dataset.event = "repair";
+  const actions = node("div","repairActions");
+  const info = node("p","hint","");
+  if (request) {
+    info.textContent = request.agent + " · " + (request.message || "Request " + request.status) +
+      (request.case_id !== item.case_id ? " Another job on this commit already requested a repair." : "");
+  } else if (targets.length) {
+    info.textContent = "Sending starts an agent turn that may edit files and use paid credits.";
+    const names = {codex:"Codex",claude:"Claude Code",opencode:"OpenCode",cursor:"Cursor"};
+    for (const target of targets) {
+      const name = names[target.agent] + " · …" + target.suffix;
+      const send = node("button","sendRepair","Send to " + name);
+      send.onclick = async () => {
+        if (!window.confirm("Start a repair in " + name + "? This can edit the checkout and use paid credits.")) return;
+        for (const btn of actions.children) btn.disabled = true;
+        try {
+          await api("/api/repair",{action:"send",case_id:item.case_id,link:target.id,confirm:true});
+          info.textContent = "Repair queued";
+          if (selected === item.case_id) await select(item.case_id);
+        } catch (error) { info.textContent = error.message; }
+      };
+      actions.append(send);
+    }
+  } else if (item.status === "waiting") {
+    info.append("No active session matched this build. ",anchor("/repositories","","Manage agent connections"));
+  } else {
+    info.textContent = "This incident has finished tracking. The initial diagnosis is available for reference.";
+  }
+  details.append(node("div","raw",node("div","logbar","Initial diagnosis",copyPrompt),
+    node("pre","",prompt)),info,actions);
+  return details;
+}
+
 function displayTab() {
   const panel = $("panel");
   for (const button of document.querySelectorAll(".tab")) {
@@ -240,6 +280,11 @@ function renderDetail(item) {
   const panel = node("div", "");
   panel.id = "panel";
   $("detail").replaceChildren(title, meta, node("p", "outcome", statusMessage(item)), tabs, panel);
+  if (item.repair) {
+    const repair = repairPanel(item);
+    repair.open = expanded.has("repair");
+    tabs.before(repair);
+  }
   displayTab();
   for (const el of panel.querySelectorAll("details")) el.open = expanded.has(el.dataset.event);
 }

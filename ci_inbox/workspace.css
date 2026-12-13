@@ -101,6 +101,9 @@ time{color:var(--muted);font-size:12px;min-width:62px;text-align:right}
 .pullRuns summary{color:var(--accent);cursor:pointer;min-height:24px}
 .runLine{padding:8px 0;border-top:1px solid var(--border)}
 .runLine .grow{min-width:94px}
+.pairCommand{font:12px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;background:var(--code);color:var(--code-text);padding:12px;border-radius:8px;margin-top:12px}
+.agentLinks .runLine{padding:12px 0}
+.agentLinks .runLine .sub{display:block;overflow-wrap:anywhere}
 .repo .plain{margin-left:auto;color:var(--muted);font-size:13px}
 select{max-width:100%;padding-inline:9px}
 .hint{font-size:13px}

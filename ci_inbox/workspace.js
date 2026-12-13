@@ -309,6 +309,66 @@ function overview() {
   }
   return content;
 }
+const agentNames = {codex:"Codex", claude:"Claude Code", opencode:"OpenCode", cursor:"Cursor CLI"};
+function pairAgent(name) {
+  const agent = select("codingAgent","Coding tool",agentNames,"codex");
+  const mode = select("handoffMode","Handoff",{"manual":"Ask before sending","auto":"Send automatically"},"manual");
+  const command = node("pre","pairCommand");
+  const warning = text("","hint");
+  const session = node("input","");
+  session.placeholder = "Session ID";
+  session.autocomplete = "off";
+  session.spellcheck = false;
+  const checkout = node("input","");
+  checkout.placeholder = "/path/to/checkout";
+  checkout.autocomplete = "off";
+  const copy = button("Copy pairing command","copy",async () => {
+    try {
+      await navigator.clipboard.writeText(command.textContent);
+      copy.textContent = "Copied";
+    } catch { warning.textContent = "Select the command above to copy it manually."; }
+  },"btn primary");
+  function update() {
+    const quote = value => "'" + value.replaceAll("'","'\\''") + "'";
+    const auto = mode.value === "auto";
+    command.textContent = ".venv/bin/python inbox.py pair --workspace " + data.pairing.workspace +
+      " --repo " + quote(name) + " --agent " + agent.value + " --checkout " +
+      quote(checkout.value.trim() || checkout.placeholder) + " --session " +
+      quote(session.value.trim() || "SESSION_ID") + (auto ? " --auto" : "");
+    copy.textContent = "Copy pairing command";
+    copy.disabled = !checkout.value.trim() || !session.value.trim();
+    warning.textContent = auto ? "One eligible failure per commit can start a paid agent turn and edit your checkout without another confirmation. Use a trusted checkout." :
+      "Preview the failure brief and choose when to send it. Your coding tool may use paid credits.";
+  }
+  for (const field of [agent,mode,checkout,session]) field.oninput = update;
+  update();
+  showReview("Connect a coding session",block("reviewForm",
+    text("Pair the current branch and commit of " + name + " with the session that made the change."),
+    node("label","","Coding tool",agent),node("label","","Checkout on this computer",checkout),
+    node("label","","Session ID",session),node("label","","Handoff",mode),warning,
+    text("Run this command from the CI Failure Inbox project directory, then refresh Repositories. The browser cannot start a local process to pair itself.","hint"),
+    command,block("buttons",button("Close",null,()=>$("reviewModal").close()),copy)));
+}
+
+function agentPanel(name) {
+  const links = data.pairing.links.filter(l=>l.repository===name);
+  const group = block("agentLinks",block("watchCI",block("grow",node("b","","Agent handoff"),
+    text("Send a diagnosis to the coding session for this exact commit.", "hint")),
+    button("Connect agent","link",()=>pairAgent(name))));
+  for (const link of links) {
+    const unlink = button("Unlink",null,async()=>{
+      unlink.disabled = true;
+      try {
+        await api("/api/repair",{action:"unlink",link:link.id});
+        await load(false,true);
+      } catch (error) { notify(error.message); unlink.disabled = false; }
+    },"more");
+    group.append(block("runLine",icon("cpu"),block("grow",node("b","",agentNames[link.agent]+" · …"+link.suffix),
+      block("sub",link.branch+" · "+link.sha.slice(0,8)+" · "+(link.automatic ? "Automatic" : "Ask first"))),unlink));
+  }
+  return group;
+}
+
 function repositories() {
   if (!data.repositories.length) return [onboarding()];
   const cards = data.repositories.map((repo, i) => {
@@ -340,6 +400,7 @@ function repositories() {
         text(enabled ? "New failed PR jobs open incidents. Tracked jobs stay in the inbox when you stop watching." :
           "Follow new failed PR builds for all contributors through the first rerun. The worker reads public logs when available.", "hint")),watch));
       if (repo.watch_error && !paused) card.append(text(repo.watch_error,"problem"));
+      if (data.pairing) card.append(agentPanel(name));
     }
     card.append(controls);
     return card;

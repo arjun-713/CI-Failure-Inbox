@@ -62,6 +62,18 @@ class ClerkRoutes(unittest.TestCase):
         self.assertEqual(self.request("/api/workspace", headers="Authorization: Bearer garbage\r\n").status,401)
         self.assertEqual(self.request("/api/workspace", headers=self.token()).status,200)
 
+    def test_repair_requires_pairing_and_does_not_accept_arbitrary_commands(self):
+        self.auth()
+        body = {"action":"send","case_id":"unknown","link":"unknown","confirm":True}
+        self.assertEqual(self.request("/api/repair",body).status,401)
+        self.assertEqual(self.request("/api/repair",body,headers=self.token()).status,400)
+        self.assertEqual(self.request("/api/repair",dict(body,action="pair"),headers=self.token()).status,400)
+        a = json.load(self.request("/api/workspace",headers=self.token()))["pairing"]
+        b = json.load(self.request("/api/workspace",headers=self.token(sub="user_two")))["pairing"]
+        self.assertNotEqual(a["workspace"], b["workspace"])
+        self.assertEqual(a["links"], [])
+        self.assertEqual(b["links"], [])
+
     def test_user_isolation_and_connection(self):
         self.auth()
         body = {"action":"connect", "name":fixture.NAME, "scope":"all"}

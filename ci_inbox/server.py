@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
 from agents import clean_fixture
-from ci_inbox import clerk_auth, monitor, reviews, workspaces
+from ci_inbox import clerk_auth, handoffs, monitor, reviews, workspaces
 from ci_inbox.auth import DemoSessions
 from inbox import connect, read_incident, submit
 
@@ -64,6 +64,8 @@ def queue_job(db, delivery, body, now, *, job_log=None):
         }
         if job.get("head_branch"):
             identity["branch"] = field(job, "head_branch")
+        if isinstance(job.get("head_sha"), str) and handoffs.SHA.fullmatch(job["head_sha"]):
+            identity["head_sha"] = job["head_sha"]
         key = [identity[name] for name in ("repository", "workflow", "run", "job")]
         case_id = "github:" + hashlib.sha256(json.dumps(key).encode()).hexdigest()
         lines = [f"Job {identity['job']} concluded with {outcome}"]
@@ -92,13 +94,14 @@ def import_jobs(db, name, run, *, following=False):
     if not isinstance(run, str) or not re.fullmatch(r"[0-9]{1,20}", run):
         raise ValueError("Invalid workflow run.")
     repo = db.execute("""
-        SELECT r.name, a.title,r.revision FROM activity a JOIN repositories r ON r.name=a.repository
+        SELECT r.name, a.title,r.revision,a.branch,c.head FROM activity a JOIN repositories r ON r.name=a.repository
+        LEFT JOIN activity_commits c ON c.repository=a.repository AND c.kind=a.kind AND c.ref=a.ref
         WHERE r.name=? AND r.sample=0 AND r.paused=0 AND a.kind='run' AND a.ref=?
         AND (a.status IN ('failure','timed_out') OR ?)
     """, (name, run, following)).fetchone()
     if not repo:
         raise ValueError("Choose a failed run in an active repository.")
-    name, workflow, revision = repo
+    name, workflow, revision, branch, head = repo
     route = f"{name}/actions/runs/{run}/jobs?filter=all&per_page=100"
     response = monitor.github(route)
     total = response["total_count"]
@@ -133,6 +136,8 @@ def import_jobs(db, name, run, *, following=False):
             job_log = monitor.public_job_log(name, job["id"])
             check_active()
         job["workflow_name"] = job.get("workflow_name") or workflow
+        job["head_branch"] = job.get("head_branch") or branch
+        job["head_sha"] = job.get("head_sha") or head
         delivery = "public:" + str(job["id"])
         body = json.dumps({"repository": {"full_name": name}, "action": "completed",
                            "workflow_job": job}, sort_keys=True).encode()
@@ -321,6 +326,11 @@ class Handler(BaseHTTPRequestHandler):
                     result = monitor.workspace(db, session.handle)
                     result["reviews"] = reviews.history(db) if session.subject else []
                     result["providers"] = reviews.providers() if session.subject else {}
+                    if session.subject:
+                        result["pairing"] = {
+                            "workspace": workspaces.personal(self.server.path, self.clerk.issuer, session.subject).stem,
+                            "links": handoffs.public_links(db),
+                        }
                     result["queued"] = [json.loads(row[0]) for row in db.execute("""
                         SELECT d.identity FROM delivery d JOIN events e USING(event_id)
                         WHERE d.source='github' AND e.done=0 AND e.kind='failure'
@@ -333,6 +343,8 @@ class Handler(BaseHTTPRequestHandler):
                 if url.path == "/api/incident":
                     case = parse_qs(url.query).get("id", [""])[0]
                     result = read_incident(db, case)
+                    if result:
+                        result["repair"] = handoffs.describe(db, result, bool(session.subject))
                     return self.respond(200 if result else 404, result)
         except sqlite3.Error:
             return self.respond(503, {"error": "Database unavailable"})
@@ -364,6 +376,21 @@ class Handler(BaseHTTPRequestHandler):
             session = self.session()
             if not session:
                 return self.respond(401, {"error": "Please sign in again."})
+            if self.path == "/api/repair":
+                if not session.subject:
+                    return self.respond(403, {"error": "Sign in to manage a coding session."})
+                with closing(self.database(session)) as db:
+                    link = data.get("link")
+                    if not isinstance(link, str) or not link:
+                        raise ValueError("Choose a paired coding session.")
+                    if data.get("action") == "unlink":
+                        with db:
+                            db.execute("DELETE FROM coding_sessions WHERE id=?", (link,))
+                    elif data.get("action") == "send" and data.get("confirm") is True:
+                        handoffs.request(db, data["case_id"], link)
+                    else:
+                        raise ValueError("Confirm the agent handoff.")
+                return self.respond(200, {"ok": True})
             if self.path == "/api/pr-review":
                 if not session.subject:
                     return self.respond(403, {"error": "Sign in to review a public pull request."})
@@ -457,6 +484,8 @@ def serve(path, port, *, secret=None, demo=False):
                     seed(db, None, time.time())
                 monitor.seed_activity(db, time.time())
             threading.Thread(target=monitor.poll, args=(path, stopped, follow_next), daemon=True).start()
+            if not demo:
+                threading.Thread(target=handoffs.relay, args=(path, stopped), daemon=True).start()
         route = "/github" if secret else "/"
         print(f"Listening on http://127.0.0.1:{port}{route}", flush=True)
         try:

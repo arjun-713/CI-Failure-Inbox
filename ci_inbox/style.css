@@ -103,6 +103,15 @@ h2 { font-size: clamp(25px,2.25vw,32px); font-weight: 620; line-height: 1.22; le
 .meta span { gap: 6px; min-width: 0; }
 .meta svg, .provider svg { width: 15px; height: 15px; }
 .outcome { font-size: 14px; color: var(--copy); }
+.repair{margin:16px 0;background:var(--rail);border:1px solid var(--border);border-radius:10px;padding:0 14px}
+.repair summary{min-height:44px;font-size:13px;color:var(--accent);font-weight:540;width:100%}
+.repair[open] summary svg{transform:none}
+.repair .count{margin-left:auto;color:var(--muted)}
+.repair pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:310px;overflow:auto}
+.repair .hint{font-size:13px;line-height:1.5;margin-top:12px}
+.repair a{color:var(--accent)}
+.repairActions{display:flex;flex-wrap:wrap;gap:10px;padding:10px 0}
+.sendRepair{color:var(--bg);background:var(--accent);font-size:13px;padding:7px 12px;font-weight:550}
 .tabs { gap: 25px; margin: 24px 0; border-bottom: 1px solid var(--border); }
 .tab { border-radius: 0; min-height: 41px; font-size: 13px; font-weight: 520; position: relative; }
 .tab:hover:not(:disabled) { background: transparent; color: var(--ink); }
