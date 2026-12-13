@@ -31,6 +31,17 @@ Open [CI Failure Inbox](http://127.0.0.1:8765/). The launcher starts Qwen, one w
 4. Use **All activity**, **Pull requests**, **Pushes**, or **Workflow runs** to search and filter the feed. GitHub links open the original record. For a failed run, **Send to inbox** queues failed job names and step results for the worker. This uses up to 100 jobs including attempts. Larger runs require the workflow job receiver. A manual import includes retries already present. Configure signed workflow jobs for automatic delivery of subsequent reruns.
 5. **Explore demo** opens a separate sample database. It resets when the server stops. On the regular server sample diagnoses use offline rules. The dedicated demo command below runs examples through the chosen model.
 
+### Review a past PR
+
+The first `./run-local.sh start` downloads and verifies [Qwen3.5 9B Q4_K_M](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF) (about 5.7 GB). The launcher serves it through llama.cpp on loopback port 9931. The worker and the PR reviewer share the model. Use `INBOX_MODEL_PROFILE=baseline` for the smaller Qwen2.5 0.5B CI profile, which disables local PR reviews.
+
+1. Sign in and open **Pull requests → Analyze past PRs**. Pick a connected public repository. Choose a recent PR or enter any PR number from that repository, including merged and closed PRs.
+2. Choose **Local · Qwen3.5 9B** for a review without OpenAI charges. The report shows what changed, file notes, test coverage and suggested checks. The reviewer reads the diff and never executes repository code or posts to GitHub.
+3. Optionally set `OPENAI_API_KEY` in `.env.local` and restart. Selecting **OpenAI · GPT-6 Luna** and confirming the charge allows one API request for the public title and selected changes. Set `OPENAI_MODEL` to override the cloud model. The key is shared by signed-in users of this local server. Demo accounts cannot use it. The confirmation is per request and does not enforce a dollar limit. Sync and local reviews make no OpenAI calls.
+4. **Saved reviews** shows the latest 100 reports across your workspace. **Open** reads a saved report. **Compare** shows saved local and cloud analyses of the same revision side by side. **Analyze latest** opens the model picker. When the provider, model, head and base commits match, the app reuses the saved review. Disconnecting the repository deletes its reviews.
+
+The reviewer considers the first 100 changed files from GitHub, taking up to 20 text patches within a combined character budget of 13,000, with up to 5,500 characters per patch. It skips common key files, environment files, lockfiles and binaries. Reports flag omissions. Redaction is best effort. Review the public diff before opting into cloud analysis. See the [Qwen and Luna comparison](eval/pr-review-benchmark.md) for results and limits from one merged PR.
+
 ### Coverage and data boundaries
 
 The server polls active repositories about every 15 minutes. Each snapshot reads the 50 most recently updated pull requests, 100 recent public events for branch pushes, and 50 workflow runs. The UI displays up to 1,000 recent matching items across connected repositories. Pushes with the same branch and head commit are combined. The public event stream may omit or delay activity. The service keeps previous results if a sync fails and displays the error on the repository. Manual sync has a 30-second cooldown. Public API calls share [GitHub's unauthenticated rate limit](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api). Large workspaces need an authenticated integration.
@@ -52,7 +63,7 @@ Keep the development server local. Before hosting, configure a production Clerk 
 ./run-local.sh demo
 ```
 
-Open [the inbox](http://127.0.0.1:8765) when the server prints its address. The launcher verifies the local Qwen2.5-0.5B-Instruct Q4_0 file, downloading it from the publisher on first use (429 MB). It starts a loopback model server on port 9931 and analyzes ten synthetic incidents. The demo uses a temporary database. Stop it with Ctrl+C. Use `--port 8767` after `demo` to change the dashboard port.
+Open [the inbox](http://127.0.0.1:8765) when the server prints its address. The launcher uses the same Qwen3.5 profile as the workspace and analyzes ten synthetic incidents. For a smaller download, use `INBOX_MODEL_PROFILE=baseline ./run-local.sh demo` (429 MB). The demo uses a temporary database. Stop it with Ctrl+C. Use `--port 8767` after `demo` to change the dashboard port.
 
 For a quick rules-only preview, run `python3 inbox.py demo`. The offline demo uses only the Python standard library. Use `python3 -m pip install .` to install the equivalent `ci-failure-inbox` command and packaged dashboard. The launcher and evaluation dataset run from the checkout.
 
@@ -94,7 +105,7 @@ Each file represents a failure. Use `rerun pass` for a successful retry. Choose 
 | OpenAI Responses API | `python3 inbox.py worker --once --openai-model gpt-6-luna` |
 | Offline deterministic rules | `python3 inbox.py worker --once` |
 
-Set `OPENAI_API_KEY` in the worker environment for the OpenAI option. Only the explicit `--openai-model` flag enables cloud inference. It sends log excerpts for evidence selection, then up to three selected lines for diagnosis. The [Responses API](https://developers.openai.com/api/docs/guides/structured-outputs) adapter uses strict JSON schemas and `store: false`. Choose a model that supports structured outputs. Each model option also works with `demo` and `evaluate.py`.
+Set `OPENAI_API_KEY` in the worker environment or `.env.local` for the OpenAI option. The CI worker uses cloud inference only with the explicit `--openai-model` flag. It sends log excerpts for evidence selection, then up to three selected lines for diagnosis. The [Responses API](https://developers.openai.com/api/docs/guides/structured-outputs) adapter uses strict JSON schemas and `store: false`. Choose a model that supports structured outputs. Each model option also works with `demo` and `evaluate.py`.
 
 Sanitize logs before import. SQLite stores submitted excerpts. The built-in redactor covers common password, token, and API key assignments. The evidence agent reads up to 80 nonblank lines, truncated to 400 characters per line. A model error, invalid citation, or unsupported diagnosis triggers the rules fallback and records the attempted provider in the timeline. Logs exceeding a local server's context window can also trigger fallback. No provider has access to CI credentials or repository actions.
 
@@ -125,10 +136,9 @@ The deadline defaults to one hour after receipt of the initial failure. Set `wor
 .venv/bin/python -m unittest discover -s tests -v
 python3 evaluate.py
 ./run-local.sh evaluate
-python3 evaluate.py --openai-model gpt-6-luna
 ```
 
-The last command uses the OpenAI API and incurs usage charges. The evaluation compares the selected backend against the rules on the same [24 labeled incidents](eval/fixtures.json). It emits JSON with per-case results, counts, fallbacks, and a dataset checksum. A run with zero successful model analyses exits with an error. The [benchmark report](eval/report.md) includes measured results and reproduction details.
+These checks incur no OpenAI charges. Stop the running local model before launching the standalone evaluation. The launcher defaults to the small baseline profile for this evaluation. The evaluation compares the selected backend against the rules on the same [24 labeled incidents](eval/fixtures.json). It emits JSON with per-case results, counts, fallbacks, and a dataset checksum. A run with zero successful model analyses exits with an error. The [CI benchmark report](eval/report.md) includes measured results and reproduction details. Explicitly adding `--openai-model` to the Python evaluator incurs charges across the dataset.
 
 ## Project phases
 
@@ -141,3 +151,4 @@ The last command uses the OpenAI API and incurs usage charges. The evaluation co
 | 5. CI integration | Signed GitHub Actions receiver with deduplication and out-of-order handling |
 | 6. Repository monitoring | Landing page, demo sessions, saved public connections, activity views, and failed job import |
 | 7. Clerk and GitHub sign-in | Verified Clerk sessions, personal workspace isolation, and a public repository picker |
+| 8. Pull request reviews | Local Qwen reviews, opt-in GPT-6 Luna, revision history and side-by-side comparisons |
