@@ -56,6 +56,37 @@ class DiagnosisEvaluation(unittest.TestCase):
         self.assertTrue(result["logs"]["initial"]["fallback"])
         self.assertEqual(result["logs"]["initial"]["mode"], "baseline")
 
+    def test_same_log_window_and_worker_for_both_strategies(self):
+        calls = []
+        class Model:
+            mode = model = "test"
+            def __call__(self, instruction, data, schema):
+                calls.append(data)
+                if "label" in schema["properties"]:
+                    return {"label": "test_failure", "line_ids": [3]}
+                return {"line_ids": [3]}
+
+        cases = [self.cases["pytest-blank-line-pass"]]
+        single = evaluate(cases, Model(), single_pass=True)
+        two = evaluate(cases, Model())
+        self.assertEqual((single["calls"], two["calls"]), (1, 2))
+        self.assertEqual(calls[0], calls[1])
+        self.assertEqual(list(calls[2]), [3])
+        self.assertEqual(single["cases"], two["cases"])
+        self.assertEqual(two["summary"]["correct_routes"], 1)
+
+    def test_exit_code_alone_cannot_confirm_a_repeated_cause(self):
+        class Model:
+            mode = model = "test"
+            def __call__(self, instruction, data, schema):
+                return {"label": "runner_error", "line_ids": [2]}
+
+        for single in (True, False):
+            case = run_case(self.cases["unknown-then-runner"], Model(), single_pass=single)
+            self.assertEqual(case["logs"]["initial"]["label"], "unknown")
+            self.assertEqual(case["logs"]["rerun"]["label"], "runner_error")
+            self.assertEqual(case["status"], "needs_review")
+
     def test_load_cases_rejects_a_non_object_rerun(self):
         case = {**self.cases["pytest-blank-line-pass"], "rerun": []}
         with TemporaryDirectory() as directory:

@@ -48,11 +48,15 @@ class Ollama:
             return json.loads(json.load(response)["message"]["content"])
 
 
-def evidence_agent(log, model=None):
+def log_rows(log):
     # Keep line identifiers stable so downstream citations can be checked.
     rows = {i: clean_fixture(line)[:400] for i, line in enumerate(log.splitlines(), 1)
             if line.strip()}
-    rows = dict(list(rows.items())[-80:])
+    return dict(list(rows.items())[-80:])
+
+
+def evidence_agent(log, model=None):
+    rows = log_rows(log)
     if model:
         result = model("Find the CI failure. Return JSON with line_ids, a list of up to three "
                        "integer keys from the input. Select the error message and its direct "
@@ -76,11 +80,21 @@ def validate_ids(ids, rows):
     return ids
 
 
-def diagnosis_agent(evidence, model=None):
+# An exit status tells us that a command failed, not which component caused it.
+EXIT_ONLY = re.compile(
+    r"(?i)^\s*(?:process|command|build|job|step|script|task)?\s*"
+    r"(?:(?:exited|failed|completed|finished)\s+(?:with\s+)?)?"
+    r"(?:exit(?:ed)?\s+)?(?:code|status)\s*[:=]?\s*-?\d+\.?\s*$"
+)
+
+
+def diagnosis_agent(evidence, model=None, *, full_log=False):
     if not evidence:
         return {"label": "unknown", "line_ids": []}
     if model:
-        result = model("Classify this CI failure. Use test_failure for a failed test or assertion, "
+        context = ("Find the failure in this CI log. Ignore setup, recovered errors, and cleanup. "
+                   "Cite up to three lines of direct evidence. " if full_log else "")
+        result = model(context + "Classify this CI failure. Use test_failure for a failed test or assertion, "
                        "dependency_error for missing modules or package installation errors, "
                        "runner_error for machine, disk, or CI agent failures, and unknown for "
                        "ambiguous causes. Cite the supporting integer keys in line_ids. "
@@ -94,6 +108,8 @@ def diagnosis_agent(evidence, model=None):
         label, ids = result["label"], validate_ids(result["line_ids"], evidence)
         if label not in LABELS or (label != "unknown" and not ids):
             raise ValueError("Diagnosis requires a valid label and evidence")
+        if ids and all(EXIT_ONLY.fullmatch(evidence[i]) for i in ids):
+            return {"label": "unknown", "line_ids": []}
         return {"label": label, "line_ids": ids}
     groups = {baseline_label(line) for line in evidence.values()} - {"unknown"}
     label = next(iter(groups)) if len(groups) == 1 else "unknown"
@@ -101,14 +117,20 @@ def diagnosis_agent(evidence, model=None):
             "line_ids": [i for i, line in evidence.items() if baseline_label(line) == label]}
 
 
-def inspect(log, model=None):
+def inspect(log, model=None, *, single_pass=False):
     try:
-        lines = evidence_agent(log, model)
-        diagnosis = diagnosis_agent(lines, model)
+        if single_pass and model:
+            rows = log_rows(log)
+            diagnosis = diagnosis_agent(rows, model, full_log=True)
+            lines = {i: rows[i] for i in diagnosis["line_ids"]}
+        else:
+            lines = evidence_agent(log, model)
+            diagnosis = diagnosis_agent(lines, model)
         payload = {"evidence": lines, "diagnosis": diagnosis,
                    "mode": getattr(model, "mode", "ollama") if model else "baseline"}
         if model:
             payload["model"] = getattr(model, "model", None)
+            payload["strategy"] = "single" if single_pass else "two_stage"
         return payload, False
     except (ValueError, KeyError, TypeError, OSError, HTTPException) as error:
         # Escalate to the deterministic baseline, not an ungrounded model verdict.

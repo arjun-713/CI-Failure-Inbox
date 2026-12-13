@@ -141,7 +141,7 @@ def start_attempt(db, event):
     return attempt
 
 
-def tick(db, now, wait_seconds, model=None, *, fixtures=FIXTURES):
+def tick(db, now, wait_seconds, model=None, *, fixtures=FIXTURES, single_pass=False):
     event = next_event(db, now)
     if event is None:
         return expire(db, now)
@@ -160,8 +160,8 @@ def tick(db, now, wait_seconds, model=None, *, fixtures=FIXTURES):
     payload, fallback = None, False
     if is_first or (is_rerun and fixture != "pass"):
         log = event["log"] if event["log"] is not None else fixtures[fixture]
-        payload, fallback = inspect(log, model)
-        if event["source"] == "github":
+        payload, fallback = inspect(log, model, single_pass=single_pass)
+        if event["source"] == "github" and details["identity"].get("evidence_source") != "job_log":
             # GitHub job metadata lacks the underlying log. Keep the failed step visible
             # and require an explicit failure signature before asserting a root cause.
             payload["summary"] = True
@@ -221,7 +221,7 @@ def read_incident(db, case_id):
     }
 
 
-def run_worker(db, wait_seconds, model, once=False, path=None):
+def run_worker(db, wait_seconds, model, once=False, path=None, *, single_pass=False):
     # One inference queue at a time. Visit each signed-in user's database fairly.
     databases = {}
     last_expiration = time.monotonic()
@@ -238,7 +238,7 @@ def run_worker(db, wait_seconds, model, once=False, path=None):
             for current in (db, *databases.values()):
                 if sweep:
                     expire(current, time.time())
-                if tick(current, time.time(), wait_seconds, model):
+                if tick(current, time.time(), wait_seconds, model, single_pass=single_pass):
                     busy = True
             if not busy:
                 if once:
@@ -262,6 +262,8 @@ def main():
     worker = commands.add_parser("worker", help="Analyze failures and apply transitions")
     worker.add_argument("--once", action="store_true", help="Drain ready events, then exit")
     worker.add_argument("--wait-seconds", default=3600, type=float)
+    worker.add_argument("--single-pass", action="store_true",
+                        help="Diagnose and cite from the full log window in a single model request")
     add_model_options(worker)
     show = commands.add_parser("show", help="Print an incident and its timeline")
     show.add_argument("case_id")
@@ -308,7 +310,8 @@ def main():
             else:
                 if not 0 < args.wait_seconds <= 604800:
                     parser.error("--wait-seconds must be positive and at most one week")
-                run_worker(db, args.wait_seconds, model_from_args(args, parser), args.once, args.db)
+                run_worker(db, args.wait_seconds, model_from_args(args, parser), args.once, args.db,
+                           single_pass=args.single_pass)
     except KeyboardInterrupt:
         return
     except (ValueError, OSError, sqlite3.Error) as error:

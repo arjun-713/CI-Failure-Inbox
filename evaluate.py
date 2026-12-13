@@ -4,6 +4,7 @@ from collections import Counter
 from contextlib import closing
 from hashlib import sha256
 import json
+import time
 from pathlib import Path
 from ci_inbox.providers import LlamaCpp, add_model_options, model_from_args
 
@@ -70,7 +71,7 @@ def compare_log(expected, analysis, fallback):
     }
 
 
-def run_case(case, model=None):
+def run_case(case, model=None, *, single_pass=False):
     case_id = case["id"]
     initial = case["initial"]
     rerun = case["rerun"]
@@ -80,14 +81,14 @@ def run_case(case, model=None):
 
     with closing(connect(":memory:")) as db:
         submit(db, "initial", case_id, "failure", "initial", 0, fixtures=fixtures)
-        tick(db, 0, WAIT_SECONDS, model, fixtures=fixtures)
+        tick(db, 0, WAIT_SECONDS, model, fixtures=fixtures, single_pass=single_pass)
         now = WAIT_SECONDS
         if rerun is not None:
             received = rerun.get("delay", DEFAULT_RERUN_DELAY)
             submit(db, "rerun", case_id, "rerun", rerun["outcome"], received, fixtures=fixtures)
-            tick(db, received, WAIT_SECONDS, model, fixtures=fixtures)
+            tick(db, received, WAIT_SECONDS, model, fixtures=fixtures, single_pass=single_pass)
             now = max(received, now)
-        tick(db, now, WAIT_SECONDS, model, fixtures=fixtures)
+        tick(db, now, WAIT_SECONDS, model, fixtures=fixtures, single_pass=single_pass)
 
         incident = read_incident(db, case_id)
 
@@ -133,9 +134,22 @@ def summarize(results):
     }
 
 
-def evaluate(cases, model=None):
-    results = [run_case(case, model) for case in cases]
+def evaluate(cases, model=None, *, single_pass=False):
+    started = time.monotonic()
+    calls = 0
+
+    def counted(*args):
+        nonlocal calls
+        calls += 1
+        return model(*args)
+
+    if model:
+        counted.mode, counted.model = model.mode, model.model
+    results = [run_case(case, counted if model else None, single_pass=single_pass) for case in cases]
     return {
+        "strategy": ("single" if single_pass else "two_stage") if model else "rules",
+        "calls": calls,
+        "seconds": round(time.monotonic() - started, 2),
         "backend": model.mode if model else "baseline",
         "model": model.model if model else None,
         "summary": summarize(results),
@@ -146,19 +160,26 @@ def evaluate(cases, model=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     add_model_options(parser)
+    parser.add_argument("--compare-agents", action="store_true",
+                        help="Compare one-pass and two-stage diagnosis on the same local model")
+    parser.add_argument("--dataset", type=Path, default=DATASET, help="Path to labeled incident JSON")
     args = parser.parse_args()
+    if args.compare_agents and not (args.llama_model or args.ollama_model):
+        parser.error("--compare-agents requires a local --llama-model or --ollama-model")
     try:
-        cases, digest = load_cases()
+        cases, digest = load_cases(args.dataset)
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.error(f"Invalid evaluation dataset: {error}")
 
     runs = [evaluate(cases)]
     model = model_from_args(args, parser)
     if model:
+        if args.compare_agents:
+            runs.append(evaluate(cases, model, single_pass=True))
         runs.append(evaluate(cases, model))
 
     print(json.dumps({"fixture_sha256": digest, "wait_seconds": WAIT_SECONDS, "runs": runs}, indent=2))
-    if len(runs) > 1 and runs[-1]["summary"]["model_logs"] == 0:
+    if any(run["summary"]["model_logs"] == 0 for run in runs[1:]):
         parser.exit(1, "No logs were analyzed by the requested model. Check the server and model name.\n")
 
 
