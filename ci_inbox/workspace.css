@@ -93,6 +93,14 @@ time{color:var(--muted);font-size:12px;min-width:62px;text-align:right}
 .repo .sub svg{width:14px}
 .links{gap:20px;margin:18px 0}
 .repo .buttons{border-top:1px solid var(--border);padding-top:16px}
+.watchCI,.runLine{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.watchCI{border-top:1px solid var(--border);padding:18px 0}
+.watchCI p{margin-top:4px;max-width:580px}
+.watchCI .grow{min-width:min(100%,245px)}
+.pullRuns{margin-top:8px;font-size:12px;color:var(--copy)}
+.pullRuns summary{color:var(--accent);cursor:pointer;min-height:24px}
+.runLine{padding:8px 0;border-top:1px solid var(--border)}
+.runLine .grow{min-width:94px}
 .repo .plain{margin-left:auto;color:var(--muted);font-size:13px}
 select{max-width:100%;padding-inline:9px}
 .hint{font-size:13px}

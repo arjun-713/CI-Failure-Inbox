@@ -45,7 +45,7 @@ def github_event(db, headers, body, secret, now):
     return queue_job(db, delivery, body, now)
 
 
-def queue_job(db, delivery, body, now):
+def queue_job(db, delivery, body, now, *, job_log=None):
     try:
         payload = json.loads(body)
         if payload["action"] != "completed":
@@ -71,6 +71,9 @@ def queue_job(db, delivery, body, now):
             if step["conclusion"] in ("timed_out", "failure"):
                 lines.append("Failed step: " + field(step, "name"))
         log = "\n".join(clean_fixture(" ".join(line.splitlines())) for line in lines)
+        if job_log:
+            identity["evidence_source"] = "job_log"
+            log = job_log
     except (KeyError, ValueError, TypeError, RecursionError):
         return 400, "Invalid workflow job"
     metadata = {"source": "github", "identity": identity, "run_attempt": attempt,
@@ -84,39 +87,92 @@ def queue_job(db, delivery, body, now):
     return (202, "Queued") if added else (200, "Duplicate ignored")
 
 
-def import_jobs(db, name, run):
+def import_jobs(db, name, run, *, following=False):
     """Queue failed jobs and matching retries from an observed public run."""
     if not isinstance(run, str) or not re.fullmatch(r"[0-9]{1,20}", run):
         raise ValueError("Invalid workflow run.")
     repo = db.execute("""
-        SELECT r.name, a.title FROM activity a JOIN repositories r ON r.name=a.repository
+        SELECT r.name, a.title,r.revision FROM activity a JOIN repositories r ON r.name=a.repository
         WHERE r.name=? AND r.sample=0 AND r.paused=0 AND a.kind='run' AND a.ref=?
-        AND a.status IN ('failure','timed_out')
-    """, (name, run)).fetchone()
+        AND (a.status IN ('failure','timed_out') OR ?)
+    """, (name, run, following)).fetchone()
     if not repo:
         raise ValueError("Choose a failed run in an active repository.")
-    name, workflow = repo
-    response = monitor.github(f"{name}/actions/runs/{run}/jobs?filter=all&per_page=100")
-    jobs = response["jobs"]
-    if response["total_count"] > len(jobs):
-        raise ValueError("This run has too many jobs to import here. Use the signed workflow job receiver.")
+    name, workflow, revision = repo
+    route = f"{name}/actions/runs/{run}/jobs?filter=all&per_page=100"
+    response = monitor.github(route)
+    total = response["total_count"]
+    if total > 500:
+        raise ValueError("More than 500 jobs. Use the signed workflow job receiver.")
+    jobs = list(response["jobs"])
+    for page in range(2, (total + 99) // 100 + 1):
+        jobs.extend(monitor.github(route + "&page=" + str(page))["jobs"])
+    if len({job["id"] for job in jobs if str(job["run_id"]) == run}) != total:
+        raise ValueError("GitHub returned an incomplete job list. Retry after the run settles.")
+    def check_active():
+        if not db.execute("SELECT 1 FROM repositories WHERE name=? AND revision=? AND paused=0",
+                          (name, revision)).fetchone() or (following and not db.execute(
+                "SELECT 1 FROM ci_follow WHERE repository=? AND run=?", (name, run)).fetchone()):
+            raise ValueError("Monitoring changed during import.")
+
+    check_active()
     failed = {job["name"] for job in jobs if job["run_attempt"] == 1
               and job["conclusion"] in ("failure", "timed_out")}
-    if not failed:
+    if not failed and (not following or not jobs):
         raise ValueError("GitHub returned no failed jobs for the first attempt.")
     count = 0
+    log_budget = 3
     for job in sorted(jobs, key=lambda j: j["run_attempt"]):
-        if job["name"] not in failed or str(job["run_id"]) != run:
+        if job["name"] not in failed or str(job["run_id"]) != run or not job.get("conclusion"):
             continue
+        if db.execute("SELECT 1 FROM events WHERE event_id=?", ("github:public:" + str(job["id"]),)).fetchone():
+            continue
+        job_log = None
+        if log_budget and job["conclusion"] in ("failure","timed_out"):
+            log_budget -= 1
+            job_log = monitor.public_job_log(name, job["id"])
+            check_active()
         job["workflow_name"] = job.get("workflow_name") or workflow
         delivery = "public:" + str(job["id"])
         body = json.dumps({"repository": {"full_name": name}, "action": "completed",
                            "workflow_job": job}, sort_keys=True).encode()
-        code, message = queue_job(db, delivery, body, time.time())
+        code, message = queue_job(db, delivery, body, time.time(), job_log=job_log)
         if code >= 400:
             raise ValueError(message)
         count += code == 202
+    with db:
+        db.execute("""INSERT INTO ci_follow(repository,run,imported,next_check) VALUES(?,?,1,?)
+                      ON CONFLICT(repository,run) DO UPDATE SET
+                      imported=1,next_check=excluded.next_check,error=NULL""", (name, run, time.time()+600))
     return count
+
+
+def follow_next(db):
+    """Poll a due PR failure or a previously imported job until its first rerun or deadline."""
+    now = time.time()
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("""
+            SELECT f.repository,f.run FROM ci_follow f JOIN repositories r ON r.name=f.repository
+            WHERE r.paused=0 AND r.sample=0 AND f.next_check<=? AND
+              (f.imported=0 OR EXISTS (
+                SELECT 1 FROM delivery d JOIN events e USING(event_id)
+                LEFT JOIN incidents i USING(case_id)
+                WHERE e.kind='failure' AND d.source='github'
+                  AND json_extract(d.identity,'$.repository')=f.repository COLLATE NOCASE
+                  AND CAST(json_extract(d.identity,'$.run') AS TEXT)=f.run
+                  AND (e.done=0 OR (i.status='waiting' AND i.deadline>?))))
+            ORDER BY f.next_check, f.run LIMIT 1
+        """, (now, now)).fetchone()
+        if not row:
+            return
+        db.execute("UPDATE ci_follow SET next_check=? WHERE repository=? AND run=?", (now+600,*row))
+    try:
+        import_jobs(db, *row, following=True)
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        message = str(exc) if isinstance(exc, ValueError) else "Unexpected GitHub job data."
+        with db:
+            db.execute("UPDATE ci_follow SET error=? WHERE repository=? AND run=?", (message,*row))
 
 
 def summaries(db):
@@ -320,6 +376,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Link GitHub to monitor your personal activity.")
             name = monitor.repository_name(data.get("name"))
             action = data.get("action")
+            if action in ("watch","unwatch") and not session.subject:
+                return self.respond(403, {"error": "Sign in to monitor PR failures."})
             with closing(self.database(session)) as db:
                 if action == "import" and not session.sample:
                     count = import_jobs(db, name, data.get("run"))
@@ -398,7 +456,7 @@ def serve(path, port, *, secret=None, demo=False):
                 if not demo:
                     seed(db, None, time.time())
                 monitor.seed_activity(db, time.time())
-            threading.Thread(target=monitor.poll, args=(path, stopped), daemon=True).start()
+            threading.Thread(target=monitor.poll, args=(path, stopped, follow_next), daemon=True).start()
         route = "/github" if secret else "/"
         print(f"Listening on http://127.0.0.1:{port}{route}", flush=True)
         try:

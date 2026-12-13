@@ -26,7 +26,25 @@ command -v llama-server >/dev/null || { echo "Install llama.cpp with llama-serve
 # Preserve the small reproducible benchmark while using a larger model for reviews.
 profile=${INBOX_MODEL_PROFILE:-review}
 if [ "$command" = evaluate ]; then profile=${INBOX_MODEL_PROFILE:-baseline}; fi
+if [ -n "${INBOX_GGUF:-}" ]; then profile=custom; fi
 case "$profile" in
+    custom)
+        file=${INBOX_GGUF:?Set INBOX_GGUF to a local model file}
+        [ -r "$file" ] && [ -f "$file" ] || { echo "Cannot read the selected GGUF file." >&2; exit 2; }
+        model=$("$python_bin" - "$file" <<'PY'
+import hashlib, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+digest = hashlib.sha256()
+with path.open('rb') as stream:
+    for block in iter(lambda: stream.read(1024 * 1024), b''):
+        digest.update(block)
+print(path.stem + "-" + digest.hexdigest()[:12])
+PY
+)
+        context=8192
+        gpu=auto
+        export INBOX_LOCAL_MODEL="$model"
+        ;;
     review)
         model=qwen3.5-9b-q4_k_m
         checksum=03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8
@@ -45,7 +63,7 @@ case "$profile" in
         ;;
     *) echo "Choose review or baseline for INBOX_MODEL_PROFILE." >&2; exit 2 ;;
 esac
-file=".models/$model.gguf"
+if [ "$profile" != custom ]; then file=".models/$model.gguf"; fi
 mkdir -p .models
 work=$(mktemp -d .models/run.XXXXXX)
 server_pid=''
@@ -76,7 +94,9 @@ if digest.hexdigest() != sys.argv[2]:
     sys.exit("Model checksum mismatch. Check the GGUF file.")
 PY
 }
-if [ ! -f "$file" ]; then
+if [ "$profile" = custom ]; then
+    echo "Using local model $model" >&2
+elif [ ! -f "$file" ]; then
     echo "Downloading $model…" >&2
     curl -fL --retry 3 --continue-at - "$url" -o "$file.part"
     verify "$file.part"

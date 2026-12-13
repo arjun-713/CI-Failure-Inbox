@@ -1,9 +1,9 @@
 "use strict";
 const pages = {
-  overview: ["Overview", "Your incidents and recent GitHub activity."],
+  overview: ["Overview", "Follow failed builds through their first rerun."],
   repositories: ["Repositories", "Manage connections and choose whose activity appears in your feed."],
   activity: ["All activity", "Follow recent pushes, pull requests, and workflow runs.", "all"],
-  pulls: ["Pull requests", "Follow reviews, drafts, and merges across repositories.", "pull"],
+  pulls: ["Pull requests", "Check CI results for the latest commit and open related incidents.", "pull"],
   pushes: ["Pushes", "See who pushed code and which branches changed.", "push"],
   runs: ["Workflow runs", "Track GitHub Actions results and open related incidents.", "run"],
   settings: ["Settings", "Manage your local session and workspace preferences."],
@@ -111,7 +111,8 @@ async function change(payload, el) {
     const result = await api("/api/repositories", payload);
     await load(false, true);
     const message = {scope:"Preferences saved", pause:"Monitoring paused", resume:"Monitoring resumed",
-      sync:"Activity updated", connect:"Connected", disconnect:"Disconnected"};
+      sync:"Activity updated", connect:"Connected", disconnect:"Disconnected",
+      watch:"Watching new PR failures", unwatch:"Stopped watching new failures"};
     notify(message[payload.action] + " · " + result.name);
   } catch (err) {
     if (!el) throw err;
@@ -225,7 +226,21 @@ function activityRow(item, compact = false) {
     block("grow", name, block("sub", repository, " · @", actor, branch ? " · " + branch : "")),
     statusTag(status), timeLabel(occurred)];
   if (!compact && kind === "pull" && data.authenticated) {
-    const saved = data.reviews.find(record => record.repository === repository && String(record.number) === ref);
+    const saved = data.reviews.find(record => record.repository === repository && String(record.number) === ref &&
+      (!item.head || record.revision.split(".")[0] === item.head) && (!item.base || record.revision.split(".")[1] === item.base));
+    if (item.head) {
+      const runs = item.runs || [];
+      const details = node("details", "pullRuns",
+        node("summary","",runs.length ? "CI · " + runs.length + (runs.length === 1 ? " run · " : " runs · ") + item.head.slice(0,7) :
+          "No runs observed for " + item.head.slice(0,7)));
+      for (const run of runs) {
+        const incident = data.incidents.find(i => i.identity.repository === repository && String(i.identity.run) === run.ref);
+        const target = incident ? anchor("/inbox?run="+encodeURIComponent(run.ref),"more","Open incidents",icon("arrow")) :
+          external(githubURL(repository)+"/actions/runs/"+run.ref,"more","GitHub");
+        details.append(block("runLine",statusTag(run.status),node("span","grow",run.title+" · Attempt "+run.attempt),target));
+      }
+      children[1].append(runs.length ? details : block("sub","No runs observed for "+item.head.slice(0,7)));
+    }
     children.push(button(saved ? "View review" : "Analyze PR", "cpu",
       () => saved ? readReview(saved) : openReview(item), "more reviewAction"));
   }
@@ -239,16 +254,16 @@ function activityRow(item, compact = false) {
     const repo = data.repositories.find(r => r.name === repository);
     if (pending) children.push(statusTag("queued"));
     else if (!repo.paused) {
-      const send = button("Send to inbox", "inbox", async () => {
+      const send = button("Track failure", "inbox", async () => {
         send.disabled = true;
         try {
           const result = await api("/api/repositories", {action:"import", name:repository, run:ref});
-          notify(result.count ? "Queued for analysis. The worker processes failed steps." : "Already imported");
+          notify(result.count ? "Queued for diagnosis and rerun tracking." : "Already imported");
           await load(false, true);
         } catch (err) { notify(err.message); }
         finally { send.disabled = false; }
       }, "more");
-      send.title = "Queue failed job names and step results for the configured worker";
+      send.title = "Analyze failed jobs and automatically check for their first rerun";
       children.push(send);
     }
   }
@@ -280,6 +295,8 @@ function overview() {
     if (errors.length) content.push(anchor("/repositories", "notice", icon("needs_review"), "Sync issues on " + errors.length + " repositories. Check connections.", icon("right")));
   }
   if (repositories.length || incidents.length) {
+    const waiting = incidents.filter(i => i.status === "waiting");
+    if (waiting.length) content.push(panel("Waiting for a rerun", "/inbox?status=waiting", waiting.slice(0,4).map(incidentRow)));
     const attention = flagged.slice(0,4).map(incidentRow);
     if (!attention.length) attention.push(empty("passed_on_rerun", "No incidents need attention", "Signed workflow jobs and imported logs appear in the incident inbox."));
     content.push(panel("Needs attention", "/inbox?status=attention", attention));
@@ -313,6 +330,17 @@ function repositories() {
       external(githubURL(name), "repoName", heading(name)), statusTag(paused ? "paused" : error ? "sync_error" : sample ? "sample" : "active")),
       block("sub", icon("branch"), branch, sample ? " · Example data" : " · Synced " + age(synced)), tabs);
     if (error && !paused) card.append(text(error,"problem"));
+    if (!sample && data.authenticated) {
+      const enabled = !!repo.watching;
+      const watch = button(enabled ? "Stop watching" : "Watch PR failures", enabled ? "pause" : "inbox",
+        e => change({action:enabled ? "unwatch" : "watch",name},e.currentTarget),enabled ? "btn" : "btn primary");
+      watch.disabled = !!paused && !enabled;
+      card.append(block("watchCI",block("grow",
+        node("b","",enabled ? (paused ? "CI agent paused" : "Watching PR builds") : "CI failure agent"),
+        text(enabled ? "New failed PR jobs open incidents. Tracked jobs stay in the inbox when you stop watching." :
+          "Follow new failed PR builds for all contributors through the first rerun. The worker reads public logs when available.", "hint")),watch));
+      if (repo.watch_error && !paused) card.append(text(repo.watch_error,"problem"));
+    }
     card.append(controls);
     return card;
   });
@@ -361,7 +389,7 @@ function activity() {
   const children = [text(items.length + (items.length === 1 ? " result" : " results") + " · Most recent first", "hint"), list];
   if (limit < items.length) children.push(button("Show more", "down", () => { limit += 40; render(); }));
   if (kind === "run") children.unshift(text(data.sample ? "Open an incident to inspect its job evidence." :
-    "Send failed jobs and step names to the inbox for analysis. Queued jobs need a running worker.", "hint"));
+    "Track a failed run here, or enable Watch PR failures in Repositories. The worker follows the first rerun.", "hint"));
   return children;
 }
 function settings() {
@@ -383,7 +411,7 @@ function settings() {
     setting("Session", data.sample ? "Leaving the sample workspace keeps your main account signed in." :
       "Sign out of this browser. Your saved connections stay on this machine.", button(data.sample ? "Leave demo" : "Sign out","logout", $("logout").onclick))),
     block("panel", setting("GitHub activity", "Connect public repositories by URL for read-only monitoring. Personal filters use the GitHub author or actor.", anchor("/repositories", "btn", "Manage repositories")),
-      setting("Incident analysis", "Choose Send to inbox on a failed workflow run or configure signed workflow jobs for automatic analysis. Public activity alone does not include job logs.", anchor("/inbox", "btn", "Open incidents")))];
+      setting("Incident analysis", "Watch PR failures in Repositories or track an individual failed run. The worker uses public logs when available and falls back to job and step names.", anchor("/inbox", "btn", "Open incidents")))];
 }
 function render() {
   const content = kind ? activity() : {overview, repositories, settings}[page]();

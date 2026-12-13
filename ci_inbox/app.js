@@ -17,7 +17,8 @@ const main = document.querySelector("main");
 const actions = document.querySelector(".actions");
 const statusNames = {"": "All statuses", attention: "Needs attention", ...states};
 let items = [];
-let filter = new URLSearchParams(location.search).get("status") === "attention" ? "attention" : "";
+const initialStatus = new URLSearchParams(location.search).get("status");
+let filter = initialStatus && Object.hasOwn(statusNames,initialStatus) ? initialStatus : "";
 function matchesStatus(item, value) {
   return value === "attention" ? ["needs_review", "repeated_failure"].includes(item.status)
     : !value || item.status === value;
@@ -151,11 +152,14 @@ function timelineEntry(event) {
     const provider = modes[analysis.mode] || analysis.mode;
     const model = analysis.model === "qwen2.5-0.5b-instruct-q4_0" ? "Qwen2.5 0.5B" : analysis.model;
     const source = event.fallback ? "Rules fallback" : model || provider;
-    const modelLabel = node("span", "provider", icon("cpu"), source);
+    const stages = analysis.strategy === "single" ? " · Single pass" :
+      analysis.strategy === "two_stage" ? " · Evidence → Diagnosis" : "";
+    const modelLabel = node("span", "provider", icon("cpu"), source + stages);
     modelLabel.title = [provider, analysis.model, analysis.fallback_reason].filter(Boolean).join(" · ");
     body.append(node("div", "finding", node("span", "diagnosis", labels[analysis.diagnosis.label]), modelLabel),
       evidence(analysis));
-    if (analysis.summary) body.append(node("p", "hint", "GitHub supplied job and step names only. Import the sanitized log for more detail."));
+    if (analysis.summary) body.append(node("p", "hint", "Only job and step names were available for this analysis."));
+    else if (event.identity?.evidence_source === "job_log") body.append(node("p","hint","Evidence from the public GitHub Actions job log."));
   }
   if (event.reason) body.append(node("p", "hint", event.reason.replaceAll("_", " ")));
   if (event.event_id) body.append(eventDetails(event, analysis));
@@ -377,7 +381,7 @@ async function select(id, focus = false, redrawList = true) {
 function incidentURL() {
   const url = new URL("/inbox", location.origin);
   url.searchParams.set("incident", selected);
-  if (filter === "attention") url.searchParams.set("status", filter);
+  if (filter) url.searchParams.set("status", filter);
   if (initialRun && initialRun === $("search").value) url.searchParams.set("run", initialRun);
   return url.href;
 }

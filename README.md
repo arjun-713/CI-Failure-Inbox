@@ -1,6 +1,8 @@
 # CI Failure Inbox
 
-Track a failed CI job through its first rerun. The inbox shows the original evidence and the new result together, so a reviewer can see whether the diagnosis changed. A single Python worker handles the queue, deadlines, and SQLite transactions. Two read-only model calls select evidence and classify the failure.
+Track a failed PR build through its first rerun. A durable worker opens one incident per failed job, selects evidence, diagnoses the failure with line citations and waits for a retry. A passing rerun, repeated cause or maintainer handoff appears on the same timeline. An optional PR diff review runs separately.
+
+See the [single-agent and two-agent comparison](eval/agent-comparison.md) for accuracy, evidence quality, timing and failure cases.
 
 ## Start the workspace
 
@@ -28,16 +30,24 @@ Open [CI Failure Inbox](http://127.0.0.1:8765/). The launcher starts Qwen, one w
 1. Choose **Connect a repository** and sign in with GitHub. If you sign in by email, open **Settings → Link GitHub → Connected accounts** to enable your repository list and personal filters. A newly linked account may take up to a minute to appear.
 2. Select one of your recently updated public repositories or paste a public GitHub URL or `owner/repo`. Choose **Maintainer** to see all contributors, **All my activity** for events attributed to your handle, or just your pull requests or pushes.
 3. Use **Repositories** to edit the scope, sync, pause, resume, or disconnect. Disconnecting removes activity for that repository and preserves existing incidents. The scope controls visibility in the feed. Sync reads and caches all recent public activity for that repository.
-4. Use **All activity**, **Pull requests**, **Pushes**, or **Workflow runs** to search and filter the feed. GitHub links open the original record. For a failed run, **Send to inbox** queues failed job names and step results for the worker. This uses up to 100 jobs including attempts. Larger runs require the workflow job receiver. A manual import includes retries already present. Configure signed workflow jobs for automatic delivery of subsequent reruns.
+4. In **Repositories**, turn on **Watch PR failures** to follow new failed GitHub Actions PR runs for all contributors. To follow a specific existing run, choose **Workflow runs → Track failure**. **Pull requests** shows CI runs matched by exact head commit and links to related incidents.
 5. **Explore demo** opens a separate sample database. It resets when the server stops. On the regular server sample diagnoses use offline rules. The dedicated demo command below runs examples through the chosen model.
 
-### Review a past PR
+### Follow a failed build
+
+Watching is opt-in for each connected repository. The server looks for completed `pull_request` runs updated since activation, including successful retries with an earlier failure. It imports matching failed jobs and schedules another job check about every 10 minutes while an incident waits. Manually tracked runs use the same follow-up. The schedule, event queue and incidents survive process restarts. Stopping the watch stops new intake. Pausing the repository suspends polling. Worker deadlines continue to run. The agent never triggers a rerun, modifies code or posts comments.
+
+Public imports accept up to 500 jobs across attempts. They try to read public logs for up to three new failed jobs per import, with a 1 MiB limit each. This uses [GitHub's job log endpoint](https://docs.github.com/en/rest/actions/workflow-jobs#download-job-logs-for-a-workflow-run) without credentials. When a log is inaccessible or too large, the timeline labels the evidence as a job summary. Signed workflow job deliveries also use summaries. A missing cause stays unknown. For busy repositories use signed workflow jobs to avoid snapshot gaps and polling limits.
+
+The default background worker runs locally. A different local GGUF file can be selected with `INBOX_GGUF="/path/to/model.gguf" ./run-local.sh start`. Use an instruction model compatible with llama.cpp, an 8,192-token context and structured output. Custom models are fingerprinted for review caching. An existing Ollama server can also supply the CLI worker. Use `--single-pass` on a model-backed worker to combine evidence selection and diagnosis in one request. The default worker keeps the two stages separate.
+
+### Optional PR review
 
 The first `./run-local.sh start` downloads and verifies [Qwen3.5 9B Q4_K_M](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF) (about 5.7 GB). The launcher serves it through llama.cpp on loopback port 9931. The worker and the PR reviewer share the model. Use `INBOX_MODEL_PROFILE=baseline` for the smaller Qwen2.5 0.5B CI profile, which disables local PR reviews.
 
 1. Sign in and open **Pull requests → Analyze past PRs**. Pick a connected public repository. Choose a recent PR or enter any PR number from that repository, including merged and closed PRs.
 2. Choose **Local · Qwen3.5 9B** for a review without OpenAI charges. The report shows what changed, file notes, test coverage and suggested checks. The reviewer reads the diff and never executes repository code or posts to GitHub.
-3. Optionally set `OPENAI_API_KEY` in `.env.local` and restart. Selecting **OpenAI · GPT-6 Luna** and confirming the charge allows one API request for the public title and selected changes. Set `OPENAI_MODEL` to override the cloud model. The key is shared by signed-in users of this local server. Demo accounts cannot use it. The confirmation is per request and does not enforce a dollar limit. Sync and local reviews make no OpenAI calls.
+3. With `OPENAI_API_KEY` configured, **OpenAI · GPT-6 Luna** is preselected for manual PR reviews. Confirming the charge allows one API request for the public title and selected changes. Set `OPENAI_MODEL` to override the cloud model. The key is shared by signed-in users of this local server. Demo accounts cannot use it. The confirmation is per request and does not enforce a dollar limit. This choice is independent of the CI worker.
 4. **Saved reviews** shows the latest 100 reports across your workspace. **Open** reads a saved report. **Compare** shows saved local and cloud analyses of the same revision side by side. **Analyze latest** opens the model picker. When the provider, model, head and base commits match, the app reuses the saved review. Disconnecting the repository deletes its reviews.
 
 The reviewer considers the first 100 changed files from GitHub, taking up to 20 text patches within a combined character budget of 13,000, with up to 5,500 characters per patch. It skips common key files, environment files, lockfiles and binaries. Reports flag omissions. Redaction is best effort. Review the public diff before opting into cloud analysis. See the [Qwen and Luna comparison](eval/pr-review-benchmark.md) for results and limits from one merged PR.
@@ -46,7 +56,7 @@ The reviewer considers the first 100 changed files from GitHub, taking up to 20 
 
 The server polls active repositories about every 15 minutes. Each snapshot reads the 50 most recently updated pull requests, 100 recent public events for branch pushes, and 50 workflow runs. The UI displays up to 1,000 recent matching items across connected repositories. Pushes with the same branch and head commit are combined. The public event stream may omit or delay activity. The service keeps previous results if a sync fails and displays the error on the repository. Manual sync has a 30-second cooldown. Public API calls share [GitHub's unauthenticated rate limit](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api). Large workspaces need an authenticated integration.
 
-GitHub job summaries include step names and outcomes only. The worker leaves ambiguous causes unknown. Use sanitized log files for deeper evidence. The monitoring scope and pause setting apply to activity, while the independently configured workflow job receiver still processes signed incident deliveries.
+The feed scope controls activity visibility. The optional CI watch covers all contributors. The independently configured workflow job receiver still processes signed incident deliveries.
 
 ### Identity and deployment
 
@@ -152,3 +162,4 @@ These checks incur no OpenAI charges. Stop the running local model before launch
 | 6. Repository monitoring | Landing page, demo sessions, saved public connections, activity views, and failed job import |
 | 7. Clerk and GitHub sign-in | Verified Clerk sessions, personal workspace isolation, and a public repository picker |
 | 8. Pull request reviews | Local Qwen reviews, opt-in GPT-6 Luna, revision history and side-by-side comparisons |
+| 9. CI failure tracking | Automatic intake of new PR failures, public log retrieval, restartable follow-up and one-pass versus two-stage diagnosis evaluation |

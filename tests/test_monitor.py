@@ -1,4 +1,5 @@
 from contextlib import closing
+from email.message import Message
 from http.client import HTTPResponse
 from io import BytesIO
 import hmac
@@ -36,6 +37,21 @@ class Monitoring(unittest.TestCase):
 
     def rows(self, handle="alex"):
         return monitor.workspace(self.db, handle)["activity"]
+
+    @patch.object(monitor, "urlopen")
+    def test_job_logs_redact_limit_and_preserve_source_numbers(self, fetch):
+        def log(raw, kind="text/plain"):
+            stream = BytesIO(raw)
+            stream.headers = Message()
+            stream.headers["Content-Type"] = kind
+            return stream
+        fetch.side_effect = [log(b"token=keep-out\n\nAssertionError: 41 != 42\n"),
+                             log(b"unauthorized", "text/html"), log(b"x" * 1048577),
+                             OSError("unavailable")]
+        self.assertEqual(monitor.public_job_log(NAME, 3), "token=[REDACTED]\n\nAssertionError: 41 != 42")
+        self.assertFalse(fetch.call_args.args[0].has_header("Authorization"))
+        for _ in range(3):
+            self.assertIsNone(monitor.public_job_log(NAME, 3))
 
     def test_connection_validation_and_uniqueness(self):
         for value in ("https://example.com/acme/api", "acme/..", "acme/api/pulls", "acme/api?x", None):
@@ -114,7 +130,8 @@ class Monitoring(unittest.TestCase):
         monitor.update(self.db, NAME, "disconnect")
         self.assertFalse(monitor.commit_runs(self.db, NAME, "abc"))
 
-    def test_import_from_failed_run_with_rerun_and_ambiguous_step(self):
+    @patch.object(monitor, "public_job_log", return_value=None)
+    def test_import_from_failed_run_with_rerun_and_ambiguous_step(self, read_log):
         job = {"id": 1, "name": "Package", "run_attempt": 1, "run_id": 27, "conclusion": "failure",
                "steps": [{"name": "Check required jobs", "conclusion": "failure"}]}
         jobs = [dict(job, run_attempt=2, id=2, conclusion="success"), job]

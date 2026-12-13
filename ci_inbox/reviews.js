@@ -60,7 +60,7 @@ function openReview(item = {}) {
     recent.value = [...recent.options].some(o=>o.value === number) ? number : "";
   };
   const models = Object.fromEntries(Object.entries(data.providers).map(([k,v])=>[k,(k === "openai" ? "OpenAI" : "Local") + " · " + modelName(v)]));
-  const engine = select("reviewProvider", "Analysis model", models, "local");
+  const engine = select("reviewProvider", "Analysis model", models, "openai");
   const privacy = text("", "hint");
   const consent = node("input","");
   consent.type = "checkbox";

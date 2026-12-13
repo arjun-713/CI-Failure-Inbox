@@ -2,6 +2,7 @@
 from contextlib import closing
 from datetime import datetime
 from hashlib import sha256
+from http.client import HTTPException
 import json
 import re
 import sqlite3
@@ -9,6 +10,7 @@ import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from agents import clean_fixture
 from ci_inbox import workspaces
 
 
@@ -32,6 +34,14 @@ CREATE TABLE IF NOT EXISTS activity_commits (
     PRIMARY KEY(repository, kind, ref)
 );
 CREATE INDEX IF NOT EXISTS activity_head ON activity_commits(repository, head, kind);
+CREATE TABLE IF NOT EXISTS ci_watch (
+    repository TEXT PRIMARY KEY COLLATE NOCASE, since REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ci_follow (
+    repository TEXT NOT NULL COLLATE NOCASE, run TEXT NOT NULL,
+    imported INTEGER NOT NULL DEFAULT 0, next_check REAL NOT NULL DEFAULT 0,
+    error TEXT, PRIMARY KEY(repository,run)
+);
 CREATE TABLE IF NOT EXISTS pr_reviews (
     repository TEXT NOT NULL COLLATE NOCASE, number INTEGER NOT NULL,
     provider TEXT NOT NULL, model TEXT NOT NULL, revision TEXT NOT NULL,
@@ -70,6 +80,27 @@ def public_repositories(handle):
 
 def github(path):
     return github_request("repos/" + path)
+
+
+def public_job_log(name, job_id):
+    """Try a public Actions log without credentials. Keep original line numbers."""
+    if type(job_id) is not int or job_id <= 0:
+        return None
+    url = f"https://api.github.com/repos/{repository_name(name)}/actions/jobs/{job_id}/logs"
+    req = Request(url, headers={"User-Agent": "CI-Failure-Inbox"})
+    try:
+        with urlopen(req, timeout=6) as response:
+            if response.headers.get_content_type() not in ("text/plain", "application/octet-stream"):
+                return None
+            raw = response.read(1048577)
+        if len(raw) > 1048576 or not raw.strip() or b"\x00" in raw or b"PRIVATE KEY-----" in raw:
+            return None
+        log = raw.decode("utf-8-sig")
+        log = re.sub(r"\x1b\[[0-9;]*m", "", log)
+        log = re.sub(r"(?i)\b(?:sk-|gh[opusr]_|github_pat_|bearer +)[a-z0-9._-]{10,}", "[REDACTED]", log)
+        return "\n".join(clean_fixture(line)[:400] for line in log.splitlines())
+    except (OSError, ValueError, HTTPException):
+        return None
 
 
 def github_request(path):
@@ -116,7 +147,7 @@ def workflow(run):
     return ("run", str(run["id"]), run.get("name") or run.get("display_title") or "Workflow",
             (run.get("actor") or {}).get("login", "unknown"), run.get("head_branch") or "",
             run.get("conclusion") or run["status"], epoch(run["updated_at"]),
-            run.get("head_sha"), "", run.get("run_attempt") or 1)
+            run.get("head_sha"), "", run.get("run_attempt") or 1, run.get("event"))
 
 
 def snapshot(name):
@@ -146,14 +177,19 @@ def save_rows(db, name, rows):
         WHERE excluded.occurred >= activity.occurred
     """, [(name, *row[:7]) for row in rows])
     for row in rows:
-        if len(row) != 10:
+        if len(row) < 10:
             continue
-        kind, ref, _, _, _, _, stamp, head, base, attempt = row
+        kind, ref, _, _, _, status, stamp, head, base, attempt = row[:10]
         # Preserve the same ordering rule as the activity upsert for late webhooks.
-        db.execute("""INSERT OR REPLACE INTO activity_commits
+        saved = db.execute("""INSERT OR REPLACE INTO activity_commits
                       SELECT repository,kind,ref,?,?,? FROM activity
                       WHERE repository=? AND kind=? AND ref=? AND occurred=?""",
                    (head or "", base or "", attempt, name, kind, ref, stamp))
+        if saved.rowcount and kind == "run" and status in ("failure", "timed_out", "success"):
+            if row[10] == "pull_request" and (status != "success" or attempt > 1):
+                db.execute("""INSERT OR IGNORE INTO ci_follow(repository,run)
+                              SELECT repository,? FROM ci_watch WHERE repository=? AND since<=?""",
+                           (ref, name, stamp))
 
 
 def register(db, name, scope):
@@ -186,10 +222,17 @@ def update(db, name, action, scope=None):
         if not repo:
             raise ValueError("Repository no longer connected.")
         if action == "disconnect":
+            db.execute("DELETE FROM ci_follow WHERE repository=?", (name,))
+            db.execute("DELETE FROM ci_watch WHERE repository=?", (name,))
             db.execute("DELETE FROM activity_commits WHERE repository=?", (name,))
             db.execute("DELETE FROM pr_reviews WHERE repository=?", (name,))
             db.execute("DELETE FROM activity WHERE repository=?", (name,))
             db.execute("DELETE FROM repositories WHERE name=?", (name,))
+        elif action == "watch" and not repo["sample"] and not repo["paused"]:
+            db.execute("INSERT OR IGNORE INTO ci_watch VALUES(?,?)", (name, time.time()))
+        elif action == "unwatch":
+            db.execute("DELETE FROM ci_watch WHERE repository=?", (name,))
+            db.execute("DELETE FROM ci_follow WHERE repository=? AND imported=0", (name,))
         elif action in ("pause", "resume"):
             db.execute("UPDATE repositories SET paused=?,revision=revision+1,checked=0 WHERE name=?",
                        (action == "pause", name))
@@ -228,7 +271,7 @@ def sync(db, name, automatic=False):
             save_rows(db, repo["name"], rows)
 
 
-def poll(path, stopped):
+def poll(path, stopped, follow=None):
     while not stopped.wait(15):
         for target in (path, *workspaces.saved(path)):
             if stopped.is_set():
@@ -242,6 +285,8 @@ def poll(path, stopped):
                     """, (time.time() - INTERVAL,)).fetchone()
                     if due:
                         sync(db, due["name"], automatic=True)
+                    if follow and not stopped.is_set():
+                        follow(db)
             except (ValueError, sqlite3.Error):
                 # Failed syncs stay visible on the repository and retry on the next interval.
                 continue
@@ -285,7 +330,12 @@ def commit_runs(db, name, head):
 
 
 def workspace(db, handle):
-    repos = [dict(row) for row in db.execute("SELECT * FROM repositories ORDER BY name")]
+    repos = [dict(row) for row in db.execute("""
+        SELECT r.*, w.since AS watching,
+            (SELECT 'Run #' || run || ' · ' || error FROM ci_follow
+             WHERE repository=r.name AND error IS NOT NULL ORDER BY next_check DESC LIMIT 1) AS watch_error
+        FROM repositories r LEFT JOIN ci_watch w ON w.repository=r.name ORDER BY r.name
+    """)]
     rows = db.execute("""
         SELECT a.*, c.head, c.base FROM activity a JOIN repositories r ON r.name=a.repository
         LEFT JOIN activity_commits c ON c.repository=a.repository AND c.kind=a.kind AND c.ref=a.ref
