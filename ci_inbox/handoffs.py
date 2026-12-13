@@ -35,6 +35,23 @@ SHA = re.compile(r"[0-9a-f]{40}")
 UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
 
+def valid_session(agent, session):
+    pattern = r"ses_[a-zA-Z0-9_-]{5,120}" if agent == "opencode" else UUID
+    return isinstance(session, str) and re.fullmatch(pattern, session) is not None
+
+
+def executable_for(agent):
+    binary = TOOLS[agent]
+    found = shutil.which(binary)
+    if found:
+        return found
+    for directory in (Path.home()/".local/bin", Path.home()/".opencode/bin",
+                      Path("/opt/homebrew/bin"), Path("/usr/local/bin")):
+        candidate = directory / binary
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+
+
 def checkout_state(path, repo, *, clean=False):
     def git(*args):
         try:
@@ -52,7 +69,7 @@ def checkout_state(path, repo, *, clean=False):
     return git("symbolic-ref", "--short", "HEAD"), git("rev-parse", "HEAD")
 
 
-def pair(db, name, agent, path, session=None, automatic=False, hook=None):
+def pair(db, name, agent, path, session=None, automatic=False, hook=None, *, expected=None):
     repo = db.execute("SELECT name FROM repositories WHERE name=? AND sample=0", (name,)).fetchone()
     if not repo or agent not in TOOLS:
         raise ValueError("Choose a connected repository and supported coding tool.")
@@ -64,10 +81,11 @@ def pair(db, name, agent, path, session=None, automatic=False, hook=None):
         if Path(hook["cwd"]).resolve() != path or hook.get("agent_id"):
             return "Ignored unrelated session"
         session = hook.get("session_id")
-    pattern = r"ses_[a-zA-Z0-9_-]{5,120}" if agent == "opencode" else UUID
-    if not isinstance(session, str) or not re.fullmatch(pattern, session):
+    if not valid_session(agent, session):
         raise ValueError("Provide a session ID, not a chat title or last-session alias.")
     branch, sha = checkout_state(path, name)
+    if expected and expected != (branch, sha):
+        raise ValueError("The checkout changed. Scan again to confirm the current commit.")
     key = (name, agent, session)
     with db:
         if hook is not None:
@@ -195,7 +213,7 @@ def request(db, case, target=None):
 def run_agent(link, text):
     # Keep credentials from Clerk and the inbox model out of the child environment.
     agent, session, cwd = link["agent"],link["session"],link["checkout"]
-    executable = shutil.which(TOOLS[agent])
+    executable = executable_for(agent)
     if not executable:
         raise ValueError("Agent CLI unavailable. Check its installation and PATH.")
     env = {k:os.environ[k] for k in ("PATH","HOME","USER","LANG","TMPDIR","XDG_CONFIG_HOME")

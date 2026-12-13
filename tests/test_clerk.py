@@ -74,6 +74,26 @@ class ClerkRoutes(unittest.TestCase):
         self.assertEqual(a["links"], [])
         self.assertEqual(b["links"], [])
 
+    def test_discovery_is_scoped_to_the_signed_in_workspace(self):
+        self.auth()
+        path = "/api/repair"
+        query = {"action":"discover","name":fixture.NAME}
+        with patch("ci_inbox.discovery.discover",return_value=([],[])) as scan:
+            self.assertEqual(self.request(path,query).status,401)
+            session = self.request("/api/login",{"sample":True,"handle":"sample"})
+            self.cookie = session.getheader("Set-Cookie").split(";")[0]
+            self.assertEqual(self.request(path,query).status,403)
+            self.cookie = ""
+            body = dict(query,action="connect",scope="all")
+            with patch.object(monitor,"github",side_effect=[fixture.INFO,[],[],{"workflow_runs":[]}]):
+                self.assertEqual(self.request("/api/repositories",body,headers=self.token()).status,200)
+            self.assertEqual(self.request(path,query,headers=self.token(sub="user_two")).status,400)
+            scan.assert_not_called()
+            response = self.request(path,query,headers=self.token())
+            self.assertEqual(response.status,200)
+            self.assertEqual(json.load(response)["sessions"],[])
+            scan.assert_called_once_with(fixture.NAME)
+
     def test_user_isolation_and_connection(self):
         self.auth()
         body = {"action":"connect", "name":fixture.NAME, "scope":"all"}

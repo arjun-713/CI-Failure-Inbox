@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
 from agents import clean_fixture
-from ci_inbox import clerk_auth, handoffs, monitor, reviews, workspaces
+from ci_inbox import clerk_auth, discovery, handoffs, monitor, reviews, workspaces
 from ci_inbox.auth import DemoSessions
 from inbox import connect, read_incident, submit
 
@@ -380,6 +380,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not session.subject:
                     return self.respond(403, {"error": "Sign in to manage a coding session."})
                 with closing(self.database(session)) as db:
+                    if data.get("action") in ("discover", "pair"):
+                        name = monitor.repository_name(data.get("name"))
+                        workspace = workspaces.personal(self.server.path,self.clerk.issuer,session.subject).stem
+                        return self.respond(200, discovery.handle(db,workspace,name,data))
                     link = data.get("link")
                     if not isinstance(link, str) or not link:
                         raise ValueError("Choose a paired coding session.")

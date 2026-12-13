@@ -310,7 +310,89 @@ function overview() {
   return content;
 }
 const agentNames = {codex:"Codex", claude:"Claude Code", opencode:"OpenCode", cursor:"Cursor CLI"};
-function pairAgent(name) {
+async function pairAgent(name) {
+  const waiting = block("reviewWait",icon("search"),heading("Looking for local sessions"),text(name,"hint"));
+  showReview("Connect agent",waiting);
+  const current = () => waiting.isConnected && $("reviewModal").open;
+  const rescan = button("Scan again","refresh",()=>pairAgent(name),"more");
+  const manual = button("Enter manually",null,()=>manualPairing(name),"more");
+  const actions = block("scanActions",rescan,manual);
+  let result;
+  try {
+    result = await api("/api/repair",{action:"discover",name});
+  } catch (error) {
+    if (current()) showReview("Connect agent",text(error.message,"problem"),actions);
+    return;
+  }
+  if (!current()) return;
+  const {checkouts,tools,sessions} = result;
+  const panel = block("scanPanel",heading(name));
+  if (!sessions.length) {
+    panel.append(text(checkouts.length ?
+      "Found the checkout on " + checkouts[0].branch + ". No matching sessions appeared in the local indexes. Open the project in your coding tool and scan again." :
+      "No checkout with this GitHub origin was found. Check the project folder or use manual pairing."));
+  } else {
+    const signals = {commit:"Commit matches",recent:"Active near commit",folder:"Same checkout"};
+    panel.append(text("Choose the session to receive failure briefs for this commit.", "hint"));
+    const options = block("sessionList");
+    const mode = select("handoffMode","Handoff",{"manual":"Ask before sending","auto":"Send automatically"},"manual");
+    const notice = text("","hint");
+    const error = text("","problem");
+    error.setAttribute("role","alert");
+    let selected;
+    const connect = button("Connect session","link",async()=>{
+      if (!selected) return;
+      const automatic = mode.value === "auto";
+      if (automatic && !window.confirm("Allow automatic agent turns for this commit? The tool may edit local files and use paid credits.")) return;
+      const controls = panel.querySelectorAll("button,input,select");
+      controls.forEach(el=>el.disabled=true);
+      try {
+        await api("/api/repair",{action:"pair",name,token:selected.token,automatic,confirm:true});
+        if (panel.isConnected) $("reviewModal").close();
+        notify(agentNames[selected.agent] + " connected · " + selected.commit);
+        await load(false,true);
+      } catch (err) {
+        error.textContent = err.message;
+        controls.forEach(el=>el.disabled=false);
+        for (const input of options.querySelectorAll("input")) input.disabled = !tools[input.dataset.agent];
+      }
+    },"btn primary");
+    connect.disabled = true;
+    const available = sessions.filter(s=>tools[s.agent]);
+    const exact = available.filter(s=>s.match==="commit");
+    const preferred = exact.length === 1 ? exact[0] : available.length === 1 ? available[0] : null;
+    for (const session of sessions) {
+      const input = node("input","");
+      input.type = "radio";
+      input.name = "codingSession";
+      input.dataset.agent = session.agent;
+      input.disabled = !tools[session.agent];
+      input.onchange = () => { selected = session; connect.disabled = false; error.textContent = ""; };
+      if (session === preferred) { input.checked = true; input.onchange(); }
+      const time = session.updated ? " · " + dateText(session.updated,true) : "";
+      options.append(node("label","sessionChoice",input,
+        block("grow",node("b","",agentNames[session.agent]+" · …"+session.suffix),
+          block("sub",session.folder+" · "+session.branch+" · "+session.commit+time)),
+        node("span","matchNote",input.disabled ? "CLI missing" : signals[session.match])));
+    }
+    panel.append(options);
+    if (available.length) {
+      mode.onchange = ()=>{
+        notice.textContent = mode.value==="manual" ? "Connecting sends nothing. You approve each handoff in the incident." :
+          "A cited failure can start one agent turn for this commit. It may edit files and use paid credits.";
+      };
+      mode.onchange();
+      panel.append(block("reviewForm",node("label","","Handoff",mode),notice),error,
+        block("buttons",button("Cancel",null,()=>$("reviewModal").close()),connect));
+    }
+  }
+  const missing = Object.keys(tools).filter(k=>!tools[k]).map(k=>agentNames[k]);
+  if (missing.length) panel.append(text("Unavailable · " + missing.join(", "),"hint"));
+  panel.append(actions);
+  showReview("Connect agent",panel);
+}
+
+function manualPairing(name) {
   const agent = select("codingAgent","Coding tool",agentNames,"codex");
   const mode = select("handoffMode","Handoff",{"manual":"Ask before sending","auto":"Send automatically"},"manual");
   const command = node("pre","pairCommand");
