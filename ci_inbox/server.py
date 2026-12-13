@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
 from agents import clean_fixture
-from ci_inbox import clerk_auth, monitor, workspaces
+from ci_inbox import clerk_auth, monitor, reviews, workspaces
 from ci_inbox.auth import DemoSessions
 from inbox import connect, read_incident, submit
 
@@ -143,6 +143,7 @@ ASSETS = {
     "/site.css": ("site.css", "text/css"),
     "/site.js": ("site.js", "text/javascript"),
     "/shared.js": ("shared.js", "text/javascript"),
+    "/reviews.js": ("reviews.js", "text/javascript"),
     "/workspace.js": ("workspace.js", "text/javascript"),
     "/workspace.css": ("workspace.css", "text/css"),
     "/app.js": ("app.js", "text/javascript"),
@@ -262,6 +263,8 @@ class Handler(BaseHTTPRequestHandler):
                 if url.path == "/api/workspace":
                     db.execute("BEGIN")
                     result = monitor.workspace(db, session.handle)
+                    result["reviews"] = reviews.history(db) if session.subject else []
+                    result["providers"] = reviews.providers() if session.subject else {}
                     result["queued"] = [json.loads(row[0]) for row in db.execute("""
                         SELECT d.identity FROM delivery d JOIN events e USING(event_id)
                         WHERE d.source='github' AND e.done=0 AND e.kind='failure'
@@ -305,6 +308,11 @@ class Handler(BaseHTTPRequestHandler):
             session = self.session()
             if not session:
                 return self.respond(401, {"error": "Please sign in again."})
+            if self.path == "/api/pr-review":
+                if not session.subject:
+                    return self.respond(403, {"error": "Sign in to review a public pull request."})
+                with closing(self.database(session)) as db:
+                    return self.respond(200, reviews.review(db, data))
             if self.path != "/api/repositories":
                 return self.respond(404, {})
             if (session.subject and not session.handle and data.get("action") in ("scope", "connect")

@@ -170,7 +170,7 @@ function dialog(action, name = "") {
       node("label", "", "Repository", input), node("label", "", "Monitoring scope", scope),
       text(data.handle ? "Personal views match @" + data.handle + "." : "Link GitHub to enable personal views. You can monitor public repositories now.", "hint"));
   } else {
-    $("fields").append(text("Remove " + name + " and its saved activity from this workspace? Existing incidents will stay in your inbox."));
+    $("fields").append(text("Remove " + name + " and its saved activity and PR reviews from this workspace? Existing incidents will stay in your inbox."));
   }
   $("form").onsubmit = async event => {
     event.preventDefault();
@@ -224,6 +224,11 @@ function activityRow(item, compact = false) {
   const children = [block("symbol " + kind, icon(kind)),
     block("grow", name, block("sub", repository, " · @", actor, branch ? " · " + branch : "")),
     statusTag(status), timeLabel(occurred)];
+  if (!compact && kind === "pull" && data.authenticated) {
+    const saved = data.reviews.find(record => record.repository === repository && String(record.number) === ref);
+    children.push(button(saved ? "View review" : "Analyze PR", "cpu",
+      () => saved ? readReview(saved) : openReview(item), "more reviewAction"));
+  }
   if (!compact && linked.length) {
     const multiple = linked.length > 1;
     children.push(anchor(multiple ? "/inbox?run=" + encodeURIComponent(ref) : incidentURL(linked[0]),
@@ -382,6 +387,9 @@ function settings() {
 }
 function render() {
   const content = kind ? activity() : {overview, repositories, settings}[page]();
+  if (page === "pulls" && data.authenticated && data.reviews.length) {
+    content.push(reviewHistory());
+  }
   $("results").replaceChildren(...content);
 }
 async function load(manual = false, force = false) {
@@ -408,6 +416,9 @@ async function load(manual = false, force = false) {
     $("count").textContent = data.incidents.filter(review).length || "";
     if (page !== "settings" && data.repositories.length) $("action").replaceChildren(connectButton());
     else $("action").replaceChildren();
+    if (page === "pulls" && data.authenticated && data.repositories.length) {
+      $("action").replaceChildren(button("Analyze past PRs", "cpu", () => openReview(), "btn primary"));
+    }
     if (kind) {
       const focused = $("filters").contains(document.activeElement) ? document.activeElement.id : null;
       const pos = $("search")?.selectionStart;
@@ -429,5 +440,5 @@ async function load(manual = false, force = false) {
   } finally { if (manual) $("refresh").disabled = false; }
 }
 load();
-setInterval(() => { if (!document.hidden && !$("modal").open && !$("refresh").disabled) load(); }, 15000);
+setInterval(() => { if (!document.hidden && !$("modal").open && !$("reviewModal").open && !$("refresh").disabled) load(); }, 15000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("modal").open) load(); });

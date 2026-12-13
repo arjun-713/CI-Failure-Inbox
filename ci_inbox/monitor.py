@@ -26,6 +26,12 @@ CREATE TABLE IF NOT EXISTS activity (
     PRIMARY KEY(repository, kind, ref)
 );
 CREATE INDEX IF NOT EXISTS activity_time ON activity(occurred DESC);
+CREATE TABLE IF NOT EXISTS pr_reviews (
+    repository TEXT NOT NULL COLLATE NOCASE, number INTEGER NOT NULL,
+    provider TEXT NOT NULL, model TEXT NOT NULL, revision TEXT NOT NULL,
+    created REAL NOT NULL, report TEXT NOT NULL,
+    PRIMARY KEY (repository, number, provider, model, revision)
+);
 CREATE TABLE IF NOT EXISTS activity_deliveries (
     delivery_id TEXT PRIMARY KEY, digest TEXT NOT NULL
 );
@@ -163,6 +169,7 @@ def update(db, name, action, scope=None):
         if not repo:
             raise ValueError("Repository no longer connected.")
         if action == "disconnect":
+            db.execute("DELETE FROM pr_reviews WHERE repository=?", (name,))
             db.execute("DELETE FROM activity WHERE repository=?", (name,))
             db.execute("DELETE FROM repositories WHERE name=?", (name,))
         elif action in ("pause", "resume"):

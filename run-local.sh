@@ -2,9 +2,7 @@
 # Run the local Qwen demo, evaluation, or worker from a checkout.
 set -eu
 cd "$(dirname "$0")"
-model=qwen2.5-0.5b-instruct-q4_0
-file=".models/$model.gguf"
-checksum=7671c0c304e6ce5a7fc577bcb12aba01e2c155cc2efd29b2213c95b18edaf6ed
+
 if [ -z "${PYTHON:-}" ] && [ -x .venv/bin/python ]; then
     PYTHON=.venv/bin/python
 fi
@@ -25,6 +23,29 @@ case "$command" in
 esac
 command -v llama-server >/dev/null || { echo "Install llama.cpp with llama-server first." >&2; exit 1; }
 "$python_bin" -c 'import sys; sys.exit(0 if sys.version_info >= (3,10) else "Set PYTHON to Python 3.10 or newer.")'
+# Preserve the small reproducible benchmark while using a larger model for reviews.
+profile=${INBOX_MODEL_PROFILE:-review}
+if [ "$command" = evaluate ]; then profile=${INBOX_MODEL_PROFILE:-baseline}; fi
+case "$profile" in
+    review)
+        model=qwen3.5-9b-q4_k_m
+        checksum=03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8
+        url=https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf
+        context=8192
+        gpu=auto
+        export INBOX_LOCAL_MODEL="$model"
+        ;;
+    baseline)
+        model=qwen2.5-0.5b-instruct-q4_0
+        checksum=7671c0c304e6ce5a7fc577bcb12aba01e2c155cc2efd29b2213c95b18edaf6ed
+        url=https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/$model.gguf
+        context=2048
+        gpu=0
+        unset INBOX_LOCAL_MODEL
+        ;;
+    *) echo "Choose review or baseline for INBOX_MODEL_PROFILE." >&2; exit 2 ;;
+esac
+file=".models/$model.gguf"
 mkdir -p .models
 work=$(mktemp -d .models/run.XXXXXX)
 server_pid=''
@@ -56,15 +77,15 @@ if digest.hexdigest() != sys.argv[2]:
 PY
 }
 if [ ! -f "$file" ]; then
-    echo "Downloading Qwen2.5-0.5B-Instruct Q4_0 (429 MB)…" >&2
-    curl --fail --location --retry 2 "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/$model.gguf" -o "$work/model"
-    verify "$work/model"
-    mv "$work/model" "$file"
+    echo "Downloading $model…" >&2
+    curl -fL --retry 3 --continue-at - "$url" -o "$file.part"
+    verify "$file.part"
+    mv "$file.part" "$file"
 else
     verify "$file"
 fi
 llama-server --model "$file" --alias "$model" --host 127.0.0.1 --port 9931 \
-    --ctx-size 2048 --parallel 1 --threads 4 --gpu-layers 0 --cors-origins localhost \
+    --ctx-size "$context" --parallel 1 --threads 4 --gpu-layers "$gpu" --reasoning off --cors-origins localhost \
     --no-webui --no-agent --no-ui-mcp-proxy > "$work/server.log" 2>&1 &
 server_pid=$!
 tries=0

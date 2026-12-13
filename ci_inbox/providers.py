@@ -9,8 +9,10 @@ from agents import Ollama, chat_messages
 class LlamaCpp:
     mode = "llama.cpp"
 
-    def __init__(self, model):
+    def __init__(self, model, *, max_tokens=128, timeout=25):
         self.model = model
+        self.max_tokens = max_tokens
+        self.timeout = timeout
 
     def __call__(self, instruction, data, schema):
         body = {
@@ -19,16 +21,24 @@ class LlamaCpp:
             "response_format": {"type": "json_object", "schema": schema},
             "temperature": 0,
             "seed": 42,
-            "max_tokens": 128,
+            "max_tokens": self.max_tokens,
         }
         request = Request("http://127.0.0.1:9931/v1/chat/completions",
                           data=json.dumps(body).encode(),
                           headers={"Content-Type": "application/json"})
-        with urlopen(request, timeout=25) as response:
+        with urlopen(request, timeout=self.timeout) as response:
             choices = json.load(response)["choices"]
         if not choices:
             raise ValueError("llama.cpp returned no completion choices")
         return json.loads(choices[0]["message"]["content"])
+
+
+def openai_key():
+    if not os.getenv("OPENAI_API_KEY"):
+        from dotenv import load_dotenv
+        load_dotenv(".env.local")
+        load_dotenv(".env")
+    return os.environ.get("OPENAI_API_KEY", "").strip()
 
 
 class OpenAI:
@@ -36,7 +46,8 @@ class OpenAI:
 
     def __init__(self, model):
         self.model = model
-        self.key = os.environ.get("OPENAI_API_KEY", "").strip()
+        self.usage = None
+        self.key = openai_key()
         if not self.key:
             raise ValueError("Set OPENAI_API_KEY to use --openai-model")
 
@@ -54,11 +65,14 @@ class OpenAI:
         request = Request("https://api.openai.com/v1/responses",
                           data=json.dumps(body).encode(),
                           headers={"Authorization": "Bearer " + self.key,
-                                   "Content-Type": "application/json"})
-        with urlopen(request, timeout=45) as response:
+                                   "Content-Type": "application/json", "User-Agent": "CI-Failure-Inbox/1.0"})
+        with urlopen(request, timeout=65) as response:
             result = json.load(response)
         if result["status"] != "completed":
             raise ValueError("Incomplete model response")
+        usage = result.get("usage") or {}
+        self.usage = {key: usage[key] for key in ("input_tokens", "output_tokens")
+                      if isinstance(usage.get(key), int)}
         for item in result["output"]:
             if item["type"] == "message":
                 for part in item["content"]:

@@ -116,7 +116,9 @@ class CloudAdapter(unittest.TestCase):
     def test_two_structured_calls_and_refusal(self, send):
         def response(value):
             message = {"type": "message", "content": [{"type": "output_text", "text": json.dumps(value)}]}
-            return BytesIO(json.dumps({"status": "completed", "output": [message]}).encode())
+            return BytesIO(json.dumps({"status": "completed", "output": [message],
+                                       "usage": {"input_tokens": 100, "output_tokens": 25,
+                                                 "total_tokens": 125}}).encode())
 
         send.side_effect = [response({"line_ids": [2]}),
                             response({"label": "test_failure", "line_ids": [2]}),
@@ -125,6 +127,7 @@ class CloudAdapter(unittest.TestCase):
         result, fallback = inspect("setup\nAssertionError: token=sample", model)
         self.assertFalse(fallback)
         self.assertEqual(result["mode"], "openai")
+        self.assertEqual(model.usage, {"input_tokens": 100, "output_tokens": 25})
         self.assertNotIn("test-only", json.dumps(result))
         request = send.call_args.args[0]
         body = json.loads(request.data)

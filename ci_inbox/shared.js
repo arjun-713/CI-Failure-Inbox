@@ -82,8 +82,8 @@ function loginRedirect() {
   location.replace("/login?next=" + encodeURIComponent(location.pathname + location.search));
 }
 
-async function api(path, data) {
-  const options = {signal: AbortSignal.timeout(55000)};
+async function api(path, data, timeout = 55000) {
+  const options = {signal: AbortSignal.timeout(timeout)};
   if (data) {
     options.method = "POST";
     options.headers = {"Content-Type": "application/json"};

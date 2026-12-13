@@ -4,7 +4,7 @@
 <title>Workspace · CI Failure Inbox</title>
 <link rel="preload" href="/geist.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/workspace.css">
-<script src="/shared.js" defer></script><script src="/workspace.js" defer></script>
+<script src="/shared.js" defer></script><script src="/reviews.js" defer></script><script src="/workspace.js" defer></script>
 </head>
 <body>
 <a href="#content" class="skip">Skip to content</a>
@@ -50,6 +50,10 @@
     <div id="formError" role="alert"></div>
     <div class="buttons"><button type="button" id="cancel" class="btn">Cancel</button><button type="submit" id="confirm" class="btn primary"></button></div>
   </form>
+</dialog>
+<dialog id="reviewModal" aria-labelledby="reviewHeading">
+  <div class="dialogTop"><h2 id="reviewHeading">Analyze past PRs</h2><button id="closeReview" data-symbol="close" aria-label="Close review"></button></div>
+  <div id="reviewContent"></div>
 </dialog>
 <div id="toast" role="status" hidden></div>
 </body></html>
