@@ -4,14 +4,18 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ci-failure-inbox"
-version = "0.1.0"
-description = "Track simulated CI failures and reruns in a durable SQLite inbox."
+version = "1.0.0"
+description = "Review CI failures and reruns with a durable SQLite worker and local models."
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = ["PyJWT[crypto]>=2.10.1,<3", "python-dotenv>=1,<2"]
 
 [project.scripts]
 ci-failure-inbox = "inbox:main"
 
 [tool.setuptools]
 py-modules = ["inbox", "agents"]
+packages = ["ci_inbox"]
+
+[tool.setuptools.package-data]
+ci_inbox = ["*.html", "*.svg", "*.css", "*.js", "*.woff2", "*-LICENSE.txt"]

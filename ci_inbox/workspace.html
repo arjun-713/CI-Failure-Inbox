@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en" data-theme="dark"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Workspace · CI Failure Inbox</title>
+<link rel="preload" href="/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/workspace.css">
+<script src="/shared.js" defer></script><script src="/workspace.js" defer></script>
+</head>
+<body>
+<a href="#content" class="skip">Skip to content</a>
+<button id="curtain" aria-label="Close navigation" hidden></button>
+<aside id="rail">
+  <div data-brand></div>
+  <nav aria-label="Workspace">
+    <a href="/overview" data-symbol="overview">Overview</a>
+    <a href="/inbox" data-symbol="inbox">Incidents<span id="count"></span></a>
+    <a href="/repositories" data-symbol="repo">Repositories</a>
+    <h2>GitHub activity</h2>
+    <a href="/activity" data-symbol="timeline">All activity</a>
+    <a href="/pulls" data-symbol="pull">Pull requests</a>
+    <a href="/pushes" data-symbol="push">Pushes</a>
+    <a href="/runs" data-symbol="run">Workflow runs</a>
+  </nav>
+  <div class="bottom">
+    <a href="/settings" data-symbol="settings">Settings</a>
+    <div class="profile"><div id="accountButton" hidden></div><span id="avatar"></span><div><b id="user"></b><small id="signInType"></small></div>
+    <button title="Sign out" aria-label="Sign out" data-symbol="logout" id="logout"></button></div>
+  </div>
+</aside>
+<div class="body">
+<header>
+  <button id="menu" title="Menu" aria-label="Menu" data-symbol="menu" aria-expanded="false" aria-controls="rail"></button>
+  <span id="mode"></span><span id="crumb" data-symbol="arrow"></span>
+  <div class="tools">
+    <button id="refresh" title="Refresh workspace" aria-label="Refresh workspace" data-symbol="refresh"></button>
+    <button id="theme"></button>
+  </div>
+</header>
+<main id="content" tabindex="-1">
+  <div id="error" role="alert" hidden></div>
+  <div class="heading"><div><h1 id="title"></h1><p id="description"></p></div><div id="action"></div></div>
+  <div id="filters" hidden></div>
+  <div id="results" aria-live="polite">Loading workspace…</div>
+</main>
+</div>
+<dialog id="modal" aria-labelledby="dialogTitle">
+  <div class="dialogTop"><h2 id="dialogTitle"></h2><button id="close" data-symbol="close" aria-label="Close"></button></div>
+  <form id="form">
+    <div id="fields"></div>
+    <div id="formError" role="alert"></div>
+    <div class="buttons"><button type="button" id="cancel" class="btn">Cancel</button><button type="submit" id="confirm" class="btn primary"></button></div>
+  </form>
+</dialog>
+<div id="toast" role="status" hidden></div>
+</body></html>

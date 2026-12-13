@@ -1,0 +1,433 @@
+"use strict";
+const pages = {
+  overview: ["Overview", "Your incidents and recent GitHub activity."],
+  repositories: ["Repositories", "Manage connections and choose whose activity appears in your feed."],
+  activity: ["All activity", "Follow recent pushes, pull requests, and workflow runs.", "all"],
+  pulls: ["Pull requests", "Follow reviews, drafts, and merges across repositories.", "pull"],
+  pushes: ["Pushes", "See who pushed code and which branches changed.", "push"],
+  runs: ["Workflow runs", "Track GitHub Actions results and open related incidents.", "run"],
+  settings: ["Settings", "Manage your local session and workspace preferences."],
+};
+const scopes = {all: "Maintainer · all contributors", mine: "All my activity", pull: "My pull requests", push: "My pushes"};
+const page = location.pathname.slice(1);
+const [title, description, kind] = pages[page];
+const stateNames = {needs_review: "Needs review", repeated_failure: "Repeated failure", waiting: "Waiting", passed_on_rerun: "Passed on rerun"};
+const pretty = status => stateNames[status] || status[0].toUpperCase() + status.slice(1).replaceAll("_", " ");
+const statusTag = status => node("span", "tag " + status, pretty(status));
+const text = (value, cls = "") => node("p", cls, value);
+const block = (cls, ...children) => node("div", cls, ...children);
+const heading = value => node("h2", "", value);
+const timeLabel = epoch => {
+  const time = node("time", "", age(epoch));
+  time.title = dateText(epoch, true);
+  return time;
+};
+const button = (label, symbol, callback, cls = "btn") => {
+  const el = node("button", cls, label);
+  if (symbol) el.prepend(icon(symbol));
+  el.type = "button";
+  el.onclick = callback;
+  return el;
+};
+function select(id, label, values, value) {
+  const el = node("select", "");
+  el.id = id;
+  el.setAttribute("aria-label", label);
+  for (const [key, name] of Object.entries(values)) el.add(new Option(name, key));
+  if (Object.hasOwn(values, value)) el.value = value;
+  return el;
+}
+const query = new URLSearchParams(location.search);
+let data, last, toastTimer, version = 0, limit = 40;
+const sampleRepo = name => data.repositories.some(repo => repo.name === name && repo.sample);
+const review = item => item.status === "needs_review" || item.status === "repeated_failure";
+const incidentURL = item => "/inbox?incident=" + encodeURIComponent(item.case_id);
+const githubURL = name => "https://github.com/" + name;
+function external(url, cls, ...children) {
+  const el = anchor(url, cls, ...children, icon("external"));
+  el.target = "_blank";
+  el.rel = "noopener noreferrer";
+  return el;
+}
+function notify(message) {
+  $("toast").textContent = message;
+  $("toast").hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $("toast").hidden = true, 3600);
+}
+function theme(light) {
+  document.documentElement.dataset.theme = light ? "light" : "dark";
+  $("theme").replaceChildren(icon(light ? "moon" : "sun"));
+  $("theme").title = "Use " + (light ? "dark" : "light") + " theme";
+  $("theme").setAttribute("aria-label", $("theme").title);
+}
+function toggleTheme() {
+  theme(document.documentElement.dataset.theme !== "light");
+  try { localStorage.setItem("inbox-theme", document.documentElement.dataset.theme); } catch {}
+  if (page === "settings" && data) render();
+}
+try { theme(localStorage.getItem("inbox-theme") === "light"); } catch { theme(false); }
+function menu(open) {
+  $("rail").classList.toggle("open", open);
+  $("menu").setAttribute("aria-expanded", open);
+  $("curtain").hidden = !open;
+  document.querySelector(".body").inert = open;
+  if (open) document.querySelector("nav a").focus();
+  else $("menu").focus();
+}
+$("menu").onclick = () => menu(true);
+$("curtain").onclick = () => menu(false);
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && !$("curtain").hidden) menu(false);
+});
+matchMedia("(max-width:800px)").onchange = () => { if (!$("curtain").hidden) menu(false); };
+$("theme").onclick = toggleTheme;
+$("logout").onclick = async () => {
+  try {
+    await api("/api/logout", {});
+    if (data?.authenticated) await Clerk.signOut({redirectUrl:"/"});
+    else location.replace("/");
+  }
+  catch (error) { notify(error.message); }
+};
+$("refresh").onclick = () => load(true);
+$("close").onclick = $("cancel").onclick = () => $("modal").close();
+$("title").textContent = title;
+$("crumb").append(title);
+$("description").textContent = description;
+document.title = title + " · CI Failure Inbox";
+document.querySelector('aside a[href="' + location.pathname + '"]').setAttribute("aria-current", "page");
+
+function connectButton() {
+  if (data.sample) {
+    if (data.demoOnly) return anchor("/settings", "btn", icon("settings"), "Demo settings");
+    return anchor("/login?next=/repositories%3Fconnect=1", "btn primary", icon("plus"), "Connect a repository");
+  }
+  return button("Connect repository", "plus", () => dialog("connect"), "btn primary");
+}
+async function change(payload, el) {
+  if (el) el.disabled = true;
+  try {
+    const result = await api("/api/repositories", payload);
+    await load(false, true);
+    const message = {scope:"Preferences saved", pause:"Monitoring paused", resume:"Monitoring resumed",
+      sync:"Activity updated", connect:"Connected", disconnect:"Disconnected"};
+    notify(message[payload.action] + " · " + result.name);
+  } catch (err) {
+    if (!el) throw err;
+    notify(err.message);
+    await load(false, true);
+  } finally { if (el) el.disabled = false; }
+}
+function scopeOptions() {
+  return data.handle ? scopes : {all: scopes.all};
+}
+
+async function repositoryPicker(slot, input) {
+  slot.append(text("Loading public repositories…", "hint"));
+  try {
+    const {names} = await api("/api/github/repositories");
+    const available = names.filter(name => !data.repositories.some(repo => repo.name === name));
+    if (!available.length) {
+      slot.replaceChildren(text("No other public repositories found for @" + data.handle + ".", "hint"));
+      return;
+    }
+    const options = Object.fromEntries(available.map(name => [name, name]));
+    const picker = select("githubPicker", "Your public repositories", {"":"Choose a repository…", ...options}, "");
+    picker.onchange = () => { input.value = picker.value; };
+    input.oninput = () => { picker.value = ""; };
+    slot.replaceChildren(node("label", "", "From @" + data.handle, picker));
+  } catch (error) { slot.replaceChildren(text(error.message,"hint")); }
+}
+
+function profileButton(label) {
+  return button(label, "user", () => {
+    if ($("modal").open) $("modal").close();
+    Clerk.openUserProfile();
+  });
+}
+
+function dialog(action, name = "") {
+  const add = action === "connect";
+  $("dialogTitle").textContent = add ? "Connect repository" : "Disconnect repository?";
+  $("formError").textContent = "";
+  $("confirm").className = "btn " + (add ? "primary" : "danger");
+  $("confirm").textContent = add ? "Connect repository" : "Disconnect";
+  $("fields").replaceChildren();
+  if (add) {
+    const input = node("input", "");
+    input.placeholder = "owner/repo or GitHub URL";
+    input.required = true;
+    input.id = "repoInput";
+    input.maxLength = 180;
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    const scope = select("scope", "Monitoring scope", scopeOptions(), "all");
+    const picker = block("picker");
+    if (data.authenticated && data.handle) repositoryPicker(picker,input);
+    if (data.authenticated && !data.handle) picker.append(profileButton("Link GitHub in connected accounts"));
+    $("fields").append(text("Enter a public GitHub repository. This connection only reads public activity."), picker,
+      node("label", "", "Repository", input), node("label", "", "Monitoring scope", scope),
+      text(data.handle ? "Personal views match @" + data.handle + "." : "Link GitHub to enable personal views. You can monitor public repositories now.", "hint"));
+  } else {
+    $("fields").append(text("Remove " + name + " and its saved activity from this workspace? Existing incidents will stay in your inbox."));
+  }
+  $("form").onsubmit = async event => {
+    event.preventDefault();
+    $("formError").textContent = "";
+    const controls = [...$("modal").querySelectorAll("button, input, select")];
+    controls.forEach(el => el.disabled = true);
+    $("modal").oncancel = e => e.preventDefault();
+    const label = $("confirm").textContent;
+    $("confirm").textContent = add ? "Reading GitHub…" : "Disconnecting…";
+    try {
+      await change(add ? {action, name:$("repoInput").value, scope:$("scope").value} : {action, name});
+      $("modal").close();
+    } catch (error) { $("formError").textContent = error.message; }
+    finally {
+      controls.forEach(el => el.disabled = false);
+      $("modal").oncancel = null;
+      $("confirm").textContent = label;
+    }
+  };
+  $("modal").showModal();
+  $(add ? "repoInput" : "cancel").focus();
+}
+function empty(symbol, label, detail, ...actions) {
+  return block("empty", icon(symbol), heading(label), text(detail), ...actions);
+}
+function onboarding() {
+  if (data.sample) return empty("repo", "No sample repositories left", "Restart the server to restore example data.");
+  return empty("repo", "Monitor your first repository",
+    "Connect a public GitHub repository to follow pull requests, code pushes, and workflow runs.",
+    block("buttons", connectButton(), anchor("/login?sample=1", "btn", "Explore sample data")));
+}
+function panel(label, href, children) {
+  return node("section", "panel", block("panelTitle", heading(label),
+    anchor(href, "more", "View all", icon("right"))), ...children);
+}
+function incidentRow(item) {
+  return anchor(incidentURL(item), "row",
+    block("symbol " + item.status, icon(item.status)),
+    block("grow", node("b", "", item.identity.job || item.case_id),
+      block("sub", item.identity.repository || item.source, " · ", pretty(item.diagnosis))),
+    statusTag(item.status), timeLabel(item.received));
+}
+function activityRow(item, compact = false) {
+  const {repository, kind, title, ref, status, branch, actor, occurred} = item;
+  const shortRef = kind === "push" ? ref.slice(0, 7) : "#" + ref;
+  const parts = {"pull":"/pull/", "push":"/commit/", "run":"/actions/runs/"};
+  const url = githubURL(repository) + parts[kind] + encodeURIComponent(ref.split(":")[0]);
+  const linked = kind === "run" ? data.incidents.filter(inc =>
+    inc.identity.repository === repository && String(inc.identity.run) === ref) : [];
+  const name = node("b", "", title, node("span", "ref", shortRef));
+  const children = [block("symbol " + kind, icon(kind)),
+    block("grow", name, block("sub", repository, " · @", actor, branch ? " · " + branch : "")),
+    statusTag(status), timeLabel(occurred)];
+  if (!compact && linked.length) {
+    const multiple = linked.length > 1;
+    children.push(anchor(multiple ? "/inbox?run=" + encodeURIComponent(ref) : incidentURL(linked[0]),
+      "more", multiple ? linked.length + " incidents" : "Incident", icon("arrow")));
+  }
+  else if (!compact && kind === "run" && ["failure","timed_out"].includes(status) && !data.sample) {
+    const pending = data.queued.some(job => job.repository === repository && String(job.run) === ref);
+    const repo = data.repositories.find(r => r.name === repository);
+    if (pending) children.push(statusTag("queued"));
+    else if (!repo.paused) {
+      const send = button("Send to inbox", "inbox", async () => {
+        send.disabled = true;
+        try {
+          const result = await api("/api/repositories", {action:"import", name:repository, run:ref});
+          notify(result.count ? "Queued for analysis. The worker processes failed steps." : "Already imported");
+          await load(false, true);
+        } catch (err) { notify(err.message); }
+        finally { send.disabled = false; }
+      }, "more");
+      send.title = "Queue failed job names and step results for the configured worker";
+      children.push(send);
+    }
+  }
+  if (!sampleRepo(repository)) {
+    const link = external(url, "out");
+    link.title = "Open " + repository + " " + shortRef + " on GitHub";
+    link.setAttribute("aria-label", link.title);
+    children.push(link);
+  }
+  return block("row", ...children);
+}
+function overview() {
+  const {incidents, repositories, activity} = data;
+  const flagged = incidents.filter(review);
+  const stats = [
+    ["inbox", "Needs attention", flagged.length, "/inbox?status=attention"],
+    ["pull", "Open pull requests", activity.filter(a => a.kind === "pull" && a.status === "open").length, "/pulls?status=open"],
+    ["push", "Pushes", activity.filter(a => a.kind === "push").length, "/pushes"],
+    ["run", "Failed runs", activity.filter(a => a.kind === "run" && a.status === "failure").length, "/runs?status=failure"],
+  ];
+  const content = [];
+  if (data.queued.length) content.push(anchor("/runs", "notice", icon("waiting"),
+    data.queued.length + " pending. The worker processes queued jobs.", icon("right")));
+  if (!repositories.length) content.push(onboarding());
+  else {
+    content.push(block("stats", ...stats.map(([symbol, label, count, href]) =>
+      anchor(href, "", block("stat", icon(symbol), label), node("strong", "", String(count))))));
+    const errors = repositories.filter(repo => repo.error && !repo.paused);
+    if (errors.length) content.push(anchor("/repositories", "notice", icon("needs_review"), "Sync issues on " + errors.length + " repositories. Check connections.", icon("right")));
+  }
+  if (repositories.length || incidents.length) {
+    const attention = flagged.slice(0,4).map(incidentRow);
+    if (!attention.length) attention.push(empty("passed_on_rerun", "No incidents need attention", "Signed workflow jobs and imported logs appear in the incident inbox."));
+    content.push(panel("Needs attention", "/inbox?status=attention", attention));
+  }
+  if (repositories.length) {
+    const recent = activity.slice(0,6).map(a => activityRow(a, true));
+    if (!recent.length) recent.push(empty("timeline", "No matching activity", "Check the scope of your connected repositories."));
+    content.push(panel("Recent activity", "/activity", recent));
+    content.push(text("GitHub counts reflect recent activity within your monitoring scopes.", "hint"));
+  }
+  return content;
+}
+function repositories() {
+  if (!data.repositories.length) return [onboarding()];
+  const cards = data.repositories.map((repo, i) => {
+    const {name, paused, sample, synced, scope, branch, error} = repo;
+    const selector = select("scope-" + i, "Monitor " + name, data.handle || scope !== "all" ? scopes : scopeOptions(), scope);
+    selector.onchange = () => change({action:"scope", name, scope:selector.value}, selector);
+    const toggle = paused ? "resume" : "pause";
+    const controls = block("buttons", selector);
+    if (!sample) controls.append(button("Sync", "refresh", e => change({action:"sync",name},e.currentTarget)));
+    if (!sample && paused) controls.lastChild.disabled = true;
+    controls.append(button(pretty(toggle), paused ? "run" : "pause", e => change({action:toggle,name},e.currentTarget)),
+      button("Disconnect", null, () => dialog("disconnect", name), "plain"));
+    const tabs = block("links");
+    for (const route of ["pulls","pushes","runs"]) {
+      const [label,,symbol] = pages[route];
+      tabs.append(anchor("/" + route + "?repo=" + encodeURIComponent(name), "more", icon(symbol), label));
+    }
+    const card = node("section", "panel repo", block("repoTitle", icon("repo"), sample ? heading(name) :
+      external(githubURL(name), "repoName", heading(name)), statusTag(paused ? "paused" : error ? "sync_error" : sample ? "sample" : "active")),
+      block("sub", icon("branch"), branch, sample ? " · Example data" : " · Synced " + age(synced)), tabs);
+    if (error && !paused) card.append(text(error,"problem"));
+    card.append(controls);
+    return card;
+  });
+  cards.push(text(data.sample ? "Example activity is static. Changes to sample connections reset with the server." :
+    "Public activity syncs about every 15 minutes. Pausing keeps saved activity. Signed workflow jobs reach the incident inbox separately.", "hint"));
+  return cards;
+}
+
+function filters() {
+  const search = node("input", "");
+  search.type = "search";
+  search.id = "search";
+  search.placeholder = "Search " + title.toLowerCase();
+  search.setAttribute("aria-label", search.placeholder);
+  search.value = query.get("q") || "";
+  const repo = select("repo", "Repository", {"":"All repositories", ...Object.fromEntries(data.repositories.map(r => [r.name,r.name]))}, query.get("repo"));
+  const actor = select("actor", "Contributor", {"":"All contributors", mine:"Only me"}, query.get("actor"));
+  if (!data.handle) { actor.hidden = true; actor.value = ""; }
+  const statuses = [...new Set(data.activity.filter(a => kind === "all" || a.kind === kind).map(a => a.status))];
+  const status = select("status", "Status", {"":"All statuses", ...Object.fromEntries(statuses.sort().map(s => [s,pretty(s)]))}, query.get("status"));
+  status.hidden = kind === "push";
+  $("filters").replaceChildren(block("search", icon("search"), search), repo, actor, status);
+  $("filters").hidden = !data.repositories.length;
+  $("filters").oninput = () => {
+    for (const [name, el] of Object.entries({q:search, repo, actor, status})) {
+      if (el.value) query.set(name, el.value);
+      else query.delete(name);
+    }
+    history.replaceState(null, "", location.pathname + (query.size ? "?" + query : ""));
+    limit = 40;
+    render();
+  };
+}
+function activity() {
+  if (!data.repositories.length) return [onboarding()];
+  const term = $("search").value.toLowerCase().trim();
+  const items = data.activity.filter(row => (kind === "all" || row.kind === kind) &&
+    (!$("repo").value || row.repository === $("repo").value) &&
+    (!$("actor").value || row.actor.toLowerCase() === data.handle.toLowerCase()) &&
+    (!$("status").value || row.status === $("status").value) &&
+    (!term || [row.title, row.repository, row.branch, "@" + row.actor, "#" + row.ref].join(" ").toLowerCase().includes(term)));
+  if (!items.length) return [empty(kind === "all" ? "timeline" : kind, "No matching " + title.toLowerCase(),
+    "Check your filters or change the repository monitoring scope.", block("buttons",
+    anchor(location.pathname, "btn", "Clear filters"), anchor("/repositories", "btn", "Repositories")))];
+  const list = block("panel", ...items.slice(0,limit).map(item => activityRow(item)));
+  const children = [text(items.length + (items.length === 1 ? " result" : " results") + " · Most recent first", "hint"), list];
+  if (limit < items.length) children.push(button("Show more", "down", () => { limit += 40; render(); }));
+  if (kind === "run") children.unshift(text(data.sample ? "Open an incident to inspect its job evidence." :
+    "Send failed jobs and step names to the inbox for analysis. Queued jobs need a running worker.", "hint"));
+  return children;
+}
+function settings() {
+  function setting(label, help, action) {
+    return block("setting", block("grow", heading(label), text(help)), action);
+  }
+  return [block("panel",
+    data.authenticated ? setting(data.handle ? "GitHub · @" + data.handle : "Connect GitHub",
+      data.handle ? "Your GitHub account supplies your repository list and personal filters." :
+      "Open Connected accounts and choose GitHub to list your repositories and follow your contributions.",
+      profileButton(data.handle ? "Manage account" : "Link GitHub")) :
+    setting("@" + data.handle, "Demo sign-in uses your handle to filter contributions. Anyone on this server can choose a handle.",
+      anchor("/login" + (data.sample ? "?sample=1" : ""), "btn", "Change handle")),
+    setting(data.sample ? "Sample workspace" : "Local workspace", data.demoOnly ?
+      "This server runs in demo mode. Start inbox.py serve to save real GitHub connections." : data.sample ?
+      "Example repositories and incidents reset on server restart." : data.authenticated ? "Your connections and incidents are saved locally for your Clerk account." : "All handles share this machine’s repository connections, activity, and incidents.",
+      data.demoOnly ? anchor("/repositories", "btn", "Repositories") : anchor(data.sample ? "/login" : "/login?sample=1", "btn", data.sample ? "Switch to local" : "Explore demo")),
+    setting("Appearance", "Applies to this workspace and the incident inbox on this browser.", button($("theme").title, null, toggleTheme)),
+    setting("Session", data.sample ? "Leaving the sample workspace keeps your main account signed in." :
+      "Sign out of this browser. Your saved connections stay on this machine.", button(data.sample ? "Leave demo" : "Sign out","logout", $("logout").onclick))),
+    block("panel", setting("GitHub activity", "Connect public repositories by URL for read-only monitoring. Personal filters use the GitHub author or actor.", anchor("/repositories", "btn", "Manage repositories")),
+      setting("Incident analysis", "Choose Send to inbox on a failed workflow run or configure signed workflow jobs for automatic analysis. Public activity alone does not include job logs.", anchor("/inbox", "btn", "Open incidents")))];
+}
+function render() {
+  const content = kind ? activity() : {overview, repositories, settings}[page]();
+  $("results").replaceChildren(...content);
+}
+async function load(manual = false, force = false) {
+  const id = ++version;
+  if (manual) $("refresh").disabled = true;
+  try {
+    const fresh = await api("/api/workspace");
+    if (version !== id) return;
+    $("error").hidden = true;
+    if (manual) notify("Workspace refreshed");
+    const snapshot = JSON.stringify(fresh);
+    if (last === snapshot && !force) return;
+    const first = !data;
+    const changedSession = data && (data.sample !== fresh.sample || data.handle !== fresh.handle);
+    if (changedSession) return location.reload();
+    data = fresh;
+    $("user").textContent = data.handle ? "@" + data.handle : (window.Clerk?.user?.fullName || "My account");
+    $("avatar").hidden = data.authenticated;
+    $("signInType").textContent = data.authenticated ? "Clerk account" : "Demo sign-in";
+    $("logout").title = data.sample ? "Leave demo" : "Sign out";
+    $("logout").setAttribute("aria-label", $("logout").title);
+    $("avatar").textContent = data.handle.slice(0,2).toUpperCase();
+    $("mode").textContent = data.sample ? "Sample workspace" : "Local workspace";
+    $("count").textContent = data.incidents.filter(review).length || "";
+    if (page !== "settings" && data.repositories.length) $("action").replaceChildren(connectButton());
+    else $("action").replaceChildren();
+    if (kind) {
+      const focused = $("filters").contains(document.activeElement) ? document.activeElement.id : null;
+      const pos = $("search")?.selectionStart;
+      filters();
+      if (focused) $(focused).focus();
+      if (focused === "search") $("search").setSelectionRange(pos,pos);
+    }
+    render();
+    last = snapshot;
+    if (first && !data.sample && query.has("connect")) {
+      history.replaceState(null, "", location.pathname);
+      dialog("connect");
+    }
+  } catch (error) {
+    if (version !== id) return;
+    $("error").textContent = error.message + " Retrying automatically.";
+    $("error").hidden = false;
+    if (!last) $("results").replaceChildren();
+  } finally { if (manual) $("refresh").disabled = false; }
+}
+load();
+setInterval(() => { if (!document.hidden && !$("modal").open && !$("refresh").disabled) load(); }, 15000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("modal").open) load(); });

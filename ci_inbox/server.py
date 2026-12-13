@@ -1,0 +1,399 @@
+"""Local workspace and a separate signed GitHub receiver."""
+from contextlib import closing
+import hashlib
+import hmac
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.resources import files
+import json
+import re
+import sqlite3
+import time
+import threading
+from tempfile import TemporaryDirectory
+from pathlib import Path
+from urllib.parse import parse_qs, quote, urlsplit
+
+from agents import clean_fixture
+from ci_inbox import clerk_auth, monitor, workspaces
+from ci_inbox.auth import DemoSessions
+from inbox import connect, read_incident, submit
+
+
+def field(obj, name):
+    value = obj[name]
+    if not isinstance(value, str) or not value.strip() or len(value) > 512:
+        raise ValueError("Invalid identity field")
+    return value
+
+
+def github_event(db, headers, body, secret, now):
+    signature = "sha256=" + hmac.new(secret.encode(), body, "sha256").hexdigest()
+    received = headers.get("X-Hub-Signature-256", "")
+    if not received.isascii() or not hmac.compare_digest(signature, received):
+        return 401, "Invalid signature"
+    delivery = headers.get("X-GitHub-Delivery", "")
+    if not re.fullmatch(r"[A-Za-z0-9-]{1,100}", delivery):
+        return 400, "Missing or invalid delivery ID"
+    kind = headers.get("X-GitHub-Event")
+    if kind in ("pull_request", "push", "workflow_run"):
+        try:
+            return monitor.activity_event(db, kind, delivery, body, now)
+        except (KeyError, ValueError, TypeError, AttributeError, RecursionError):
+            return 400, "Invalid GitHub activity"
+    if kind != "workflow_job":
+        return 204, ""
+    return queue_job(db, delivery, body, now)
+
+
+def queue_job(db, delivery, body, now):
+    try:
+        payload = json.loads(body)
+        if payload["action"] != "completed":
+            return 204, ""
+        job = payload["workflow_job"]
+        attempt = job["run_attempt"]
+        if any(type(value) is not int or value < 1 for value in (attempt, job["id"], job["run_id"])):
+            raise ValueError("Invalid run identity")
+        outcome = job["conclusion"]
+        if outcome not in ("failure", "timed_out", "success") or (attempt == 1 and outcome == "success"):
+            return 204, ""
+        identity = {
+            "repository": field(payload["repository"], "full_name"),
+            "workflow": field(job, "workflow_name"), "job": field(job, "name"),
+            "run": job["run_id"], "job_id": job["id"],
+        }
+        if job.get("head_branch"):
+            identity["branch"] = field(job, "head_branch")
+        key = [identity[name] for name in ("repository", "workflow", "run", "job")]
+        case_id = "github:" + hashlib.sha256(json.dumps(key).encode()).hexdigest()
+        lines = [f"Job {identity['job']} concluded with {outcome}"]
+        for step in job.get("steps", []):
+            if step["conclusion"] in ("timed_out", "failure"):
+                lines.append("Failed step: " + field(step, "name"))
+        log = "\n".join(clean_fixture(" ".join(line.splitlines())) for line in lines)
+    except (KeyError, ValueError, TypeError, RecursionError):
+        return 400, "Invalid workflow job"
+    metadata = {"source": "github", "identity": identity, "run_attempt": attempt,
+                "log": log, "digest": hashlib.sha256(body).hexdigest()}
+    fixture = "pass" if outcome == "success" else "job"
+    try:
+        added = submit(db, "github:" + delivery, case_id, "failure" if attempt == 1 else "rerun",
+                       fixture, now, fixtures={"job": log, "pass": ""}, delivery=metadata)
+    except ValueError:
+        return 409, "Conflicting delivery"
+    return (202, "Queued") if added else (200, "Duplicate ignored")
+
+
+def import_jobs(db, name, run):
+    """Queue failed jobs and matching retries from an observed public run."""
+    if not isinstance(run, str) or not re.fullmatch(r"[0-9]{1,20}", run):
+        raise ValueError("Invalid workflow run.")
+    repo = db.execute("""
+        SELECT r.name, a.title FROM activity a JOIN repositories r ON r.name=a.repository
+        WHERE r.name=? AND r.sample=0 AND r.paused=0 AND a.kind='run' AND a.ref=?
+        AND a.status IN ('failure','timed_out')
+    """, (name, run)).fetchone()
+    if not repo:
+        raise ValueError("Choose a failed run in an active repository.")
+    name, workflow = repo
+    response = monitor.github(f"{name}/actions/runs/{run}/jobs?filter=all&per_page=100")
+    jobs = response["jobs"]
+    if response["total_count"] > len(jobs):
+        raise ValueError("This run has too many jobs to import here. Use the signed workflow job receiver.")
+    failed = {job["name"] for job in jobs if job["run_attempt"] == 1
+              and job["conclusion"] in ("failure", "timed_out")}
+    if not failed:
+        raise ValueError("GitHub returned no failed jobs for the first attempt.")
+    count = 0
+    for job in sorted(jobs, key=lambda j: j["run_attempt"]):
+        if job["name"] not in failed or str(job["run_id"]) != run:
+            continue
+        job["workflow_name"] = job.get("workflow_name") or workflow
+        delivery = "public:" + str(job["id"])
+        body = json.dumps({"repository": {"full_name": name}, "action": "completed",
+                           "workflow_job": job}, sort_keys=True).encode()
+        code, message = queue_job(db, delivery, body, time.time())
+        if code >= 400:
+            raise ValueError(message)
+        count += code == 202
+    return count
+
+
+def summaries(db):
+    rows = db.execute("""
+        SELECT i.case_id, i.status, t.details, e.received
+        FROM incidents i JOIN timeline t ON t.case_id=i.case_id
+        LEFT JOIN events e ON e.event_id=json_extract(t.details,'$.event_id')
+        WHERE t.step='waiting_for_rerun' ORDER BY e.received DESC, t.seq DESC
+    """)
+    for row in rows:
+        details = json.loads(row["details"])
+        yield {"case_id": row["case_id"], "status": row["status"], "received": row["received"],
+               "identity": details.get("identity", {}), "source": details.get("source", "fixture"),
+               "diagnosis": details["diagnosis"]["label"]}
+
+
+ASSETS = {
+    "/": ("home.html", "text/html"),
+    "/clerk.js": ("clerk.js", "text/javascript"),
+    "/signup": ("login.html", "text/html"),
+    "/login": ("login.html", "text/html"),
+    "/favicon.ico": ("icon.svg", "image/svg+xml"),
+    "/base.css": ("base.css", "text/css"),
+    "/site.css": ("site.css", "text/css"),
+    "/site.js": ("site.js", "text/javascript"),
+    "/shared.js": ("shared.js", "text/javascript"),
+    "/workspace.js": ("workspace.js", "text/javascript"),
+    "/workspace.css": ("workspace.css", "text/css"),
+    "/app.js": ("app.js", "text/javascript"),
+    "/style.css": ("style.css", "text/css"),
+    "/geist.woff2": ("geist.woff2", "font/woff2"),
+    "/geist-mono.woff2": ("geist-mono.woff2", "font/woff2"),
+}
+
+
+PAGES = {"/activity", "/overview", "/repositories", "/pulls", "/pushes", "/runs", "/settings", "/inbox"}
+
+
+class Handler(BaseHTTPRequestHandler):
+    @property
+    def clerk(self):
+        return getattr(self.server, "clerk", None)
+
+    def session(self):
+        if self.clerk and self.headers.get("Authorization"):
+            return self.clerk.verify(self.headers, "http://" + self.headers["Host"])
+        session = self.server.sessions.resolve(self.headers)
+        if self.clerk and session and not session.sample:
+            return None
+        return session
+
+    def html(self, content, use_clerk):
+        if self.clerk and use_clerk:
+            content = content.replace(b'<script src="/shared.js"', self.clerk.scripts + b'<script src="/shared.js"')
+            content = content.replace(b'<body', b'<body data-clerk', 1)
+        return self.respond(200, content, "text/html")
+
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(10)
+
+    def log_message(self, *args):
+        pass
+
+    def respond(self, code, data, mime="application/json", cookie=None):
+        content = json.dumps(data).encode() if mime == "application/json" else data
+        self.send_response(code)
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Type", mime if mime.startswith("font/") else mime + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        policy = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+        if self.clerk and mime == "text/html":
+            policy += self.clerk.policy
+        self.send_header("Content-Security-Policy", policy)
+        self.end_headers()
+        self.wfile.write(content)
+
+    def redirect(self, target):
+        self.send_response(303)
+        self.send_header("Location", target)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def database(self, session):
+        path = self.server.sample_path if session.sample else self.server.path
+        if session.subject:
+            path = workspaces.personal(path, self.clerk.issuer, session.subject)
+            db = connect(path)
+            db.executescript(monitor.SCHEMA)
+            return db
+        db = sqlite3.connect(path, timeout=5)
+        db.row_factory = sqlite3.Row
+        return db
+
+    def do_GET(self):
+        try:
+            return self.web_get()
+        except clerk_auth.Unavailable as exc:
+            return self.respond(503, {"error": str(exc)})
+
+    def web_get(self):
+        if self.server.secret or self.headers.get("Host") not in (
+                f"localhost:{self.server.server_port}", f"127.0.0.1:{self.server.server_port}"):
+            return self.respond(404, {})
+        url = urlsplit(self.path)
+        if url.path == "/" and "incident" in parse_qs(url.query):
+            return self.redirect("/inbox?" + url.query)
+        if url.path in ASSETS:
+            asset, mime = ASSETS[url.path]
+            if self.clerk and asset == "login.html" and not (url.path == "/login" and "sample" in parse_qs(url.query)):
+                asset = "clerk-login.html"
+            content = files("ci_inbox").joinpath(asset).read_bytes()
+            if self.server.demo and asset == "login.html":
+                content = content.replace(b'<body ', b'<body data-demo ')
+            if mime == "text/html":
+                sample = url.path == "/login" and "sample" in parse_qs(url.query)
+                return self.html(content, not sample)
+            return self.respond(200, content, mime)
+        session = self.session()
+        if url.path in PAGES:
+            if not self.clerk and not session:
+                return self.redirect("/login?next=" + quote(self.path, safe="/"))
+            asset = "index.html" if url.path == "/inbox" else "workspace.html"
+            # Only the empty shell is public. Data requests require a fresh signed token.
+            return self.html(files("ci_inbox").joinpath(asset).read_bytes(), not session or not session.sample)
+        if url.path == "/api/session":
+            return self.respond(200, {"handle": session.handle, "sample": session.sample,
+                                      "authenticated": bool(session.subject)} if session else {})
+        if not session:
+            return self.respond(401, {"error": "Please sign in again."})
+        if url.path == "/api/github/repositories" and session.subject:
+            try:
+                return self.respond(200, {"names": monitor.public_repositories(session.handle)})
+            except (ValueError, KeyError, AttributeError, TypeError):
+                return self.respond(502, {"error": "Could not list GitHub repositories. You can still paste a URL."})
+        try:
+            with closing(self.database(session)) as db:
+                db.execute("PRAGMA query_only=ON")
+                if url.path == "/api/workspace":
+                    db.execute("BEGIN")
+                    result = monitor.workspace(db, session.handle)
+                    result["queued"] = [json.loads(row[0]) for row in db.execute("""
+                        SELECT d.identity FROM delivery d JOIN events e USING(event_id)
+                        WHERE d.source='github' AND e.done=0 AND e.kind='failure'
+                    """)]
+                    result.update(handle=session.handle, sample=session.sample, authenticated=bool(session.subject),
+                                  demoOnly=self.server.demo, incidents=list(summaries(db)))
+                    return self.respond(200, result)
+                if url.path == "/api/incidents":
+                    return self.respond(200, {"demo": session.sample, "items": list(summaries(db))})
+                if url.path == "/api/incident":
+                    case = parse_qs(url.query).get("id", [""])[0]
+                    result = read_incident(db, case)
+                    return self.respond(200 if result else 404, result)
+        except sqlite3.Error:
+            return self.respond(503, {"error": "Database unavailable"})
+        self.respond(404, {})
+
+    def workspace_post(self):
+        host = self.headers.get("Host")
+        if (host not in (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}")
+                or self.headers.get("Origin") != "http://" + host
+                or self.headers.get_content_type() != "application/json"
+                or self.headers.get("Transfer-Encoding")):
+            return self.respond(403, {"error": "Use the local workspace to make changes."})
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 4096:
+                return self.respond(413, {"error": "Invalid request size."})
+            data = json.loads(self.rfile.read(size))
+            if not isinstance(data, dict):
+                raise ValueError("Expected a JSON object.")
+            if self.path == "/api/login":
+                sample = self.server.demo or data.get("sample") is True
+                if self.clerk and not sample:
+                    return self.respond(403, {"error": "Sign in with Clerk to access your workspace."})
+                cookie = self.server.sessions.login(data.get("handle"), sample)
+                self.server.sessions.logout(self.headers)
+                return self.respond(200, {"ok": True}, cookie=cookie)
+            if self.path == "/api/logout":
+                return self.respond(200, {"ok": True}, cookie=self.server.sessions.logout(self.headers))
+            session = self.session()
+            if not session:
+                return self.respond(401, {"error": "Please sign in again."})
+            if self.path != "/api/repositories":
+                return self.respond(404, {})
+            if (session.subject and not session.handle and data.get("action") in ("scope", "connect")
+                    and data.get("scope") != "all"):
+                raise ValueError("Link GitHub to monitor your personal activity.")
+            name = monitor.repository_name(data.get("name"))
+            action = data.get("action")
+            with closing(self.database(session)) as db:
+                if action == "import" and not session.sample:
+                    count = import_jobs(db, name, data.get("run"))
+                    return self.respond(200, {"name": name, "count": count})
+                if action == "connect":
+                    if session.sample:
+                        raise ValueError("Switch to the local workspace to connect a public repository.")
+                    name = monitor.register(db, name, data.get("scope"))
+                elif action == "sync":
+                    monitor.sync(db, name)
+                else:
+                    monitor.update(db, name, action, data.get("scope"))
+            return self.respond(200, {"name": name})
+        except clerk_auth.Unavailable as exc:
+            return self.respond(503, {"error": str(exc)})
+        except ValueError as error:
+            return self.respond(400, {"error": str(error)})
+        except (KeyError, TypeError, AttributeError, RecursionError):
+            return self.respond(400, {"error": "Could not read repository data."})
+        except sqlite3.Error:
+            return self.respond(503, {"error": "Workspace unavailable. Try again."})
+
+    def do_POST(self):
+        if not self.server.secret:
+            return self.workspace_post()
+        if not self.server.secret or self.path != "/github":
+            return self.respond(404, {})
+        try:
+            size = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            size = 0
+        if not 0 < size <= 1024 * 1024 or self.headers.get("Transfer-Encoding"):
+            return self.respond(413, {})
+        body = self.rfile.read(size)
+        try:
+            with closing(sqlite3.connect(self.server.path, timeout=4)) as db:
+                now = time.time()
+                code, message = github_event(db, self.headers, body, self.server.secret, now)
+            if code in (200, 202, 204) and self.headers.get("X-GitHub-Event") in (
+                    "push", "pull_request", "workflow_run", "workflow_job"):
+                # Only public, signed events may fan out to users watching that repository.
+                repo = json.loads(body).get("repository", {})
+                if repo.get("private") is False:
+                    for path in workspaces.saved(self.server.path):
+                        with closing(sqlite3.connect(path, timeout=4)) as db:
+                            if db.execute("SELECT 1 FROM repositories WHERE name=? AND paused=0",
+                                          (repo["full_name"],)).fetchone():
+                                status, result = github_event(db, self.headers, body, self.server.secret, now)
+                                if status == 202 or status >= 400:
+                                    code, message = status, result
+        except (TypeError, ValueError, KeyError, AttributeError):
+            return self.respond(400, {"error": "Invalid webhook payload"})
+        except sqlite3.Error:
+            return self.respond(503, {"error": "Database unavailable"})
+        if code == 204:
+            return self.respond(204, b"", "text/plain")
+        self.respond(code, {"message": message})
+
+
+def serve(path, port, *, secret=None, demo=False):
+    from ci_inbox.demo import seed
+
+    with closing(connect(path)) as db:
+        db.executescript(monitor.SCHEMA)
+    with TemporaryDirectory(prefix="ci-examples-") as folder, ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
+        server.path = path
+        server.secret = secret
+        server.demo = demo
+        server.sessions = DemoSessions()
+        server.clerk = None if demo or secret else clerk_auth.configured()
+        stopped = threading.Event()
+        if not secret:
+            server.sample_path = path if demo else Path(folder) / "examples.sqlite"
+            with closing(connect(server.sample_path)) as db:
+                db.executescript(monitor.SCHEMA)
+                if not demo:
+                    seed(db, None, time.time())
+                monitor.seed_activity(db, time.time())
+            threading.Thread(target=monitor.poll, args=(path, stopped), daemon=True).start()
+        route = "/github" if secret else "/"
+        print(f"Listening on http://127.0.0.1:{port}{route}", flush=True)
+        try:
+            server.serve_forever()
+        finally:
+            stopped.set()

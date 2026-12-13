@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>CI Failure Inbox</title>
+  <link rel="preload" href="/geist.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/shared.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <svg class="brand" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+      <path d="M4 9v13a5 5 0 0 0 5 5h14a5 5 0 0 0 5-5V9" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/>
+      <path d="m4 16 6 0 3 4h6l3-4h6M11 5l5 5 5-5" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <a href="/overview" class="return-home">Workspace</a>
+    <strong>Incidents</strong>
+    <span id="workspace"></span>
+    <span id="connection" role="status">Connecting</span>
+    <button id="refresh" data-icon="refresh" title="Refresh incidents"></button>
+    <span class="separator"></span>
+    <button id="keys" data-icon="keyboard" title="Keyboard shortcuts"></button>
+    <button id="theme" title="Use light theme"></button>
+  </header>
+  <div id="error" role="alert" hidden>Connection lost. Retrying automatically.</div>
+  <div class="shell">
+    <aside>
+      <div class="inbox-tools">
+        <div class="spread">
+          <h1>Incidents <span id="total"></span></h1>
+          <button id="sort" data-icon="sort">Newest first</button>
+        </div>
+        <div class="searchbar">
+          <label class="search" data-icon="search">
+            <input id="search" type="search" aria-label="Search incidents" placeholder="Search incidents…">
+            <kbd>/</kbd>
+          </label>
+          <button id="filter" data-icon="filter" title="Filter by status" aria-expanded="false" aria-controls="menu"></button>
+          <div id="menu" aria-label="Status filters" role="group" hidden></div>
+        </div>
+        <button id="active-filter" hidden></button>
+      </div>
+      <nav aria-label="Incidents" id="list"></nav>
+    </aside>
+    <main>
+      <div id="toolbar">
+        <button id="back" data-icon="back" title="Back to incidents"></button>
+        <div id="trail"></div>
+        <div class="actions" hidden>
+          <button id="link" title="Copy incident link" data-icon="link"></button>
+          <span class="separator"></span>
+          <button id="prev" data-icon="up" title="Previous incident (K)"></button>
+          <button id="next" data-icon="down" title="Next incident (J)"></button>
+        </div>
+      </div>
+      <article id="detail" tabindex="-1">
+        <div class="empty">Loading incidents…</div>
+      </article>
+    </main>
+  </div>
+  <div id="toast" role="status" hidden></div>
+  <dialog id="shortcuts" aria-labelledby="shortcuts-title">
+    <div class="spread">
+      <h2 id="shortcuts-title">Keyboard shortcuts</h2>
+      <button id="close" data-icon="close" title="Close shortcuts" autofocus></button>
+    </div>
+    <dl>
+      <div><dt>Search incidents</dt><dd><kbd>/</kbd></dd></div>
+      <div><dt>Next incident</dt><dd><kbd>J</kbd></dd></div>
+      <div><dt>Previous incident</dt><dd><kbd>K</kbd></dd></div>
+      <div><dt>Refresh inbox</dt><dd><kbd>R</kbd></dd></div>
+      <div><dt>Show shortcuts</dt><dd><kbd>?</kbd></dd></div>
+      <div><dt>Close panel or return to list</dt><dd><kbd>Esc</kbd></dd></div>
+    </dl>
+  </dialog>
+</body>
+</html>

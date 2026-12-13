@@ -1,11 +1,17 @@
-"""Single-worker, fixture-only incident orchestrator with a durable inbox."""
+"""Durable single-worker inbox for CI failures and reruns."""
 import argparse
+from contextlib import closing
+from hashlib import sha256
 import json
+import os
+from pathlib import Path
+import sys
 import sqlite3
 import time
-from contextlib import closing
 
-from agents import Ollama, inspect
+from agents import baseline_label, clean_fixture, inspect
+from ci_inbox import workspaces
+from ci_inbox.providers import add_model_options, model_from_args
 
 
 SCHEMA = """
@@ -20,6 +26,18 @@ CREATE TABLE IF NOT EXISTS incidents (
 CREATE TABLE IF NOT EXISTS timeline (
     seq INTEGER PRIMARY KEY, case_id TEXT NOT NULL, step TEXT NOT NULL, details TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS delivery (
+    event_id TEXT PRIMARY KEY, source TEXT NOT NULL, identity TEXT NOT NULL,
+    run_attempt INTEGER NOT NULL, log TEXT, digest TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS processing (
+    event_id TEXT NOT NULL, attempt INTEGER NOT NULL, started REAL NOT NULL, finished REAL,
+    PRIMARY KEY(event_id, attempt)
+);
+CREATE INDEX IF NOT EXISTS pending ON events(done, seq);
+CREATE INDEX IF NOT EXISTS case_events ON events(case_id, kind, done);
+CREATE INDEX IF NOT EXISTS case_history ON timeline(case_id, seq);
+CREATE INDEX IF NOT EXISTS deadlines ON incidents(status, deadline);
 """
 FIXTURES = {
     "test": "setup complete\nAssertionError: expected 200, got 500\n1 test failed",
@@ -37,22 +55,46 @@ def connect(path):
     return db
 
 
-def submit(db, event_id, case_id, kind, fixture, now):
-    if (kind, fixture) not in ({("failure", f) for f in FIXTURES if f != "pass"}
-                              | {("rerun", f) for f in FIXTURES}):
-        raise ValueError("Expected a simulated failed run or rerun fixture")
+def submit(db, event_id, case_id, kind, fixture, now, *, fixtures=FIXTURES, delivery=None):
+    if (kind not in ("failure", "rerun") or fixture not in fixtures
+            or (kind == "failure" and fixture == "pass")):
+        raise ValueError("Expected a failed run or rerun fixture")
+    if (not delivery or delivery["source"] != "github") and (
+            case_id.startswith("github:") or event_id.startswith("github:")):
+        raise ValueError("The github: namespace is reserved for verified deliveries")
     with db:
         result = db.execute(
             "INSERT INTO events(event_id,case_id,kind,fixture,received) VALUES(?,?,?,?,?) "
             "ON CONFLICT(event_id) DO NOTHING", (event_id, case_id, kind, fixture, now))
         if result.rowcount:
+            if delivery:
+                db.execute("INSERT INTO delivery VALUES(?,?,?,?,?,?)",
+                           (event_id, delivery["source"], json.dumps(delivery["identity"]),
+                            delivery["run_attempt"], delivery["log"], delivery["digest"]))
             return True
         previous = db.execute(
-            "SELECT case_id,kind,fixture FROM events WHERE event_id=?", (event_id,)
-        ).fetchone()
-        if tuple(previous) != (case_id, kind, fixture):
+            "SELECT case_id,kind,fixture,digest FROM events LEFT JOIN delivery USING(event_id) "
+            "WHERE event_id=?", (event_id,)).fetchone()
+        digest = delivery["digest"] if delivery else None
+        if tuple(previous) != (case_id, kind, fixture, digest):
             raise ValueError("Event ID reused with a different payload")
         return False
+
+
+def submit_file(db, args):
+    with args.log_file.open("rb") as stream:
+        raw = stream.read(1024 * 1024 + 1)
+    if not raw.strip() or len(raw) > 1024 * 1024:
+        raise ValueError("Provide a nonempty UTF-8 log up to 1 MiB")
+    lines = raw.decode("utf-8").splitlines()
+    log = "\n".join(clean_fixture(line)[:400] for line in lines)
+    delivery = {
+        "source": "file", "identity": {"case_id": args.case_id},
+        "run_attempt": 1 if args.kind == "failure" else 2,
+        "log": log, "digest": sha256(raw).hexdigest(),
+    }
+    return submit(db, args.event_id, args.case_id, args.kind, "file", time.time(),
+                  fixtures={"file": log}, delivery=delivery)
 
 
 def trace(db, case, step, details):
@@ -60,34 +102,88 @@ def trace(db, case, step, details):
                (case, step, json.dumps(details)))
 
 
-def tick(db, now, wait_seconds, model=None):
-    # Only one worker is supported. Keep calls to the model outside write transactions.
-    event = db.execute("SELECT * FROM events WHERE done=0 ORDER BY seq LIMIT 1").fetchone()
+def expire(db, now):
+    # Pending on-time reruns take precedence, even after an extended worker outage.
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        due = db.execute("""
+            SELECT case_id, deadline FROM incidents AS i
+            WHERE status='waiting' AND deadline<=? AND NOT EXISTS (
+                SELECT 1 FROM events AS e WHERE e.case_id=i.case_id AND e.done=0
+                AND e.kind='rerun' AND e.received<i.deadline)
+        """, (now,)).fetchall()
+        for incident in due:
+            case = incident["case_id"]
+            db.execute("UPDATE incidents SET status='needs_review' WHERE case_id=?", (case,))
+            trace(db, case, "rerun_timeout", {"received": incident["deadline"]})
+    return bool(due)
+
+
+def next_event(db, now):
+    # A GitHub rerun may be delivered before its initial failure. Retain it for a day.
+    return db.execute("""
+        SELECT e.*, d.source, d.identity, d.run_attempt, d.log
+        FROM events AS e LEFT JOIN delivery AS d USING(event_id)
+        WHERE e.done=0 AND (e.kind='failure' OR d.source IS NULL OR d.source!='github'
+            OR e.received<=? OR EXISTS (SELECT 1 FROM incidents i WHERE i.case_id=e.case_id))
+        ORDER BY e.seq LIMIT 1
+    """, (now - 86400,)).fetchone()
+
+
+def start_attempt(db, event):
+    # Persist before inference. A crash can repeat inference but cannot duplicate the outcome.
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        key = event["event_id"]
+        attempt = db.execute("SELECT COALESCE(MAX(attempt), 0)+1 FROM processing WHERE event_id=?",
+                             (key,)).fetchone()[0]
+        db.execute("INSERT INTO processing VALUES(?,?,?,NULL)", (key, attempt, time.time()))
+    return attempt
+
+
+def tick(db, now, wait_seconds, model=None, *, fixtures=FIXTURES):
+    event = next_event(db, now)
     if event is None:
-        with db:
-            due = db.execute("SELECT case_id FROM incidents WHERE status='waiting' AND deadline<=?",
-                             (now,)).fetchall()
-            for inc in due:
-                case = inc["case_id"]
-                db.execute("UPDATE incidents SET status='needs_review' WHERE case_id=?", (case,))
-                trace(db, case, "rerun_timeout", {})
-        return bool(due)
+        return expire(db, now)
     case, kind, fixture = (event[k] for k in ("case_id", "kind", "fixture"))
     inc = db.execute("SELECT * FROM incidents WHERE case_id=?", (case,)).fetchone()
     before_deadline = inc and event["received"] < inc["deadline"]
     is_first = kind == "failure" and inc is None
     is_rerun = kind == "rerun" and inc and inc["status"] == "waiting" and before_deadline
-    payload, fallback = (None, False)
+    attempt = start_attempt(db, event)
+    details = {
+        "event_id": event["event_id"], "received": event["received"],
+        "processing_attempt": attempt, "source": event["source"] or "fixture",
+        "run_attempt": event["run_attempt"] or (1 if kind == "failure" else 2),
+        "identity": json.loads(event["identity"]) if event["identity"] else {"case_id": case},
+    }
+    payload, fallback = None, False
     if is_first or (is_rerun and fixture != "pass"):
-        payload, fallback = inspect(FIXTURES[fixture], model)
+        log = event["log"] if event["log"] is not None else fixtures[fixture]
+        payload, fallback = inspect(log, model)
+        if event["source"] == "github":
+            # GitHub job metadata lacks the underlying log. Keep the failed step visible
+            # and require an explicit failure signature before asserting a root cause.
+            payload["summary"] = True
+            if not payload["evidence"]:
+                payload["evidence"] = {i: line[:400] for i, line in enumerate(log.splitlines()[:3], 1)}
+            diagnosis = payload["diagnosis"]
+            supported = [i for i in diagnosis["line_ids"]
+                         if baseline_label(payload["evidence"][i]) == diagnosis["label"]]
+            if diagnosis["label"] != "unknown" and not supported:
+                payload["diagnosis"] = {"label": "unknown", "line_ids": []}
+        if fallback:
+            print(f"Model fallback to rules ({payload['fallback_reason']})", file=sys.stderr)
 
-    # Event acknowledgement and incident/timeline mutations commit together.
     with db:
+        db.execute("BEGIN IMMEDIATE")
+        claimed = db.execute("UPDATE events SET done=1 WHERE seq=? AND done=0", (event["seq"],))
+        if not claimed.rowcount:
+            return True
         if is_first:
             db.execute("INSERT INTO incidents VALUES(?,?,?,?,NULL)",
                        (case, "waiting", event["received"] + wait_seconds, json.dumps(payload)))
-            trace(db, case, "waiting_for_rerun", {"event_id": event["event_id"], **payload,
-                                                  "fallback": fallback})
+            trace(db, case, "waiting_for_rerun", {**details, **payload, "fallback": fallback})
         elif is_rerun:
             if fixture == "pass":
                 status = "passed_on_rerun"
@@ -97,62 +193,126 @@ def tick(db, now, wait_seconds, model=None):
                 status = "repeated_failure" if old == new and old != "unknown" else "needs_review"
             db.execute("UPDATE incidents SET status=?, rerun=? WHERE case_id=?",
                        (status, json.dumps(payload or {"outcome": "pass"}), case))
-            trace(db, case, "rerun_recorded", {"status": status, "event_id": event["event_id"],
+            trace(db, case, "rerun_recorded", {**details, "status": status,
                                               "analysis": payload, "fallback": fallback})
         else:
-            trace(db, case, "ignored_event", {"event_id": event["event_id"],
-                  "reason": "late_rerun" if inc and kind == "rerun" and not before_deadline
-                  else "unexpected_event_for_state"})
-        db.execute("UPDATE events SET done=1 WHERE seq=?", (event["seq"],))
+            reason = "unexpected_event_for_state"
+            if inc and kind == "rerun" and not before_deadline:
+                reason = "late_rerun"
+            elif not inc and event["source"] == "github":
+                reason = "missing_initial_failure"
+            trace(db, case, "ignored_event", {**details, "reason": reason})
+        db.execute("UPDATE processing SET finished=? WHERE event_id=? AND attempt=?",
+                   (time.time(), event["event_id"], attempt))
     return True
 
 
+def read_incident(db, case_id):
+    rows = db.execute(
+        "SELECT incidents.status, incidents.deadline, timeline.step, timeline.details "
+        "FROM incidents LEFT JOIN timeline USING (case_id) "
+        "WHERE incidents.case_id=? ORDER BY timeline.seq", (case_id,)).fetchall()
+    if not rows:
+        return None
+    return {
+        "case_id": case_id, "status": rows[0]["status"], "deadline_epoch": rows[0]["deadline"],
+        "timeline": [{"step": row["step"], **json.loads(row["details"])}
+                     for row in rows if row["step"] is not None],
+    }
+
+
+def run_worker(db, wait_seconds, model, once=False, path=None):
+    # One inference queue at a time. Visit each signed-in user's database fairly.
+    databases = {}
+    last_expiration = time.monotonic()
+    try:
+        while True:
+            if path:
+                for target in workspaces.saved(path):
+                    if target not in databases:
+                        databases[target] = connect(target)
+            sweep = time.monotonic() - last_expiration >= 1
+            if sweep:
+                last_expiration = time.monotonic()
+            busy = False
+            for current in (db, *databases.values()):
+                if sweep:
+                    expire(current, time.time())
+                if tick(current, time.time(), wait_seconds, model):
+                    busy = True
+            if not busy:
+                if once:
+                    return
+                time.sleep(0.5)
+    finally:
+        for current in databases.values():
+            current.close()
+
+
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--db", default="inbox.sqlite")
-    sub = p.add_subparsers(dest="command", required=True)
-    e = sub.add_parser("event")
-    e.add_argument("event_id")
-    e.add_argument("case_id")
-    e.add_argument("kind", choices=["failure", "rerun"])
-    e.add_argument("fixture", choices=FIXTURES)
-    w = sub.add_parser("worker")
-    w.add_argument("--once", action="store_true", help="Drain queued events, then exit")
-    w.add_argument("--wait-seconds", default=3600, type=float)
-    w.add_argument("--ollama-model", help="Optional installed local model")
-    s = sub.add_parser("show")
-    s.add_argument("case_id")
-    a = p.parse_args()
-    with closing(connect(a.db)) as db:
-        if a.command == "event":
-            try:
-                added = submit(db, a.event_id, a.case_id, a.kind, a.fixture, time.time())
-            except ValueError as err:
-                p.error(str(err))
-            print("queued" if added else "duplicate ignored")
-        elif a.command == "show":
-            inc = db.execute("SELECT * FROM incidents WHERE case_id=?", (a.case_id,)).fetchone()
-            if not inc:
-                p.error("No incident yet. Run the worker.")
-            entries = db.execute("SELECT step,details FROM timeline WHERE case_id=? ORDER BY seq",
-                                 (a.case_id,)).fetchall()
-            print(json.dumps({"case_id": a.case_id, "status": inc["status"],
-                              "deadline_epoch": inc["deadline"],
-                              "timeline": [{"step": row["step"], **json.loads(row["details"])}
-                                           for row in entries]}, indent=2))
-        else:
-            if not 0 < a.wait_seconds <= 604800:
-                p.error("--wait-seconds must be positive and at most one week")
-            model = Ollama(a.ollama_model) if a.ollama_model else None
-            try:
-                while True:
-                    worked = tick(db, time.time(), a.wait_seconds, model)
-                    if not worked:
-                        if a.once:
-                            return
-                        time.sleep(0.5)
-            except KeyboardInterrupt:
-                return
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db", default="inbox.sqlite")
+    commands = parser.add_subparsers(dest="command", required=True)
+    event = commands.add_parser("event", help="Queue a fixture or a failed job log")
+    event.add_argument("event_id")
+    event.add_argument("case_id")
+    event.add_argument("kind", choices=["failure", "rerun"])
+    event.add_argument("fixture", nargs="?", choices=FIXTURES)
+    event.add_argument("--log-file", type=Path, help="UTF-8 failed job log, up to 1 MiB")
+    worker = commands.add_parser("worker", help="Analyze failures and apply transitions")
+    worker.add_argument("--once", action="store_true", help="Drain ready events, then exit")
+    worker.add_argument("--wait-seconds", default=3600, type=float)
+    add_model_options(worker)
+    show = commands.add_parser("show", help="Print an incident and its timeline")
+    show.add_argument("case_id")
+    for command, description, port in [
+        ("serve", "Serve the local workspace and monitor public GitHub repositories", 8765),
+        ("webhook", "Receive signed GitHub workflow_job events", 8766),
+        ("demo", "Open a separate, synthetic inbox", 8765),
+    ]:
+        sub = commands.add_parser(command, help=description)
+        sub.add_argument("--port", type=int, default=port)
+        if command == "demo":
+            add_model_options(sub)
+    args = parser.parse_args()
+    try:
+        if args.command in ("serve", "demo", "webhook"):
+            from ci_inbox.server import serve
+            if not 1 <= args.port <= 65535:
+                parser.error("Use a port from 1 to 65535")
+            if args.command == "demo":
+                from ci_inbox.demo import demo
+                demo(args.port, model_from_args(args, parser))
+            else:
+                secret = None
+                if args.command == "webhook":
+                    secret = os.environ.get("GITHUB_WEBHOOK_SECRET")
+                    if not secret:
+                        parser.error("Set GITHUB_WEBHOOK_SECRET before starting the receiver")
+                serve(args.db, args.port, secret=secret)
+            return
+        with closing(connect(args.db)) as db:
+            if args.command == "event":
+                if (args.fixture is None) == (args.log_file is None):
+                    parser.error("Choose a fixture or --log-file")
+                if args.log_file:
+                    added = submit_file(db, args)
+                else:
+                    added = submit(db, args.event_id, args.case_id, args.kind, args.fixture, time.time())
+                print("queued" if added else "duplicate ignored")
+            elif args.command == "show":
+                incident = read_incident(db, args.case_id)
+                if incident is None:
+                    parser.error("No incident yet. Run the worker.")
+                print(json.dumps(incident, indent=2))
+            else:
+                if not 0 < args.wait_seconds <= 604800:
+                    parser.error("--wait-seconds must be positive and at most one week")
+                run_worker(db, args.wait_seconds, model_from_args(args, parser), args.once, args.db)
+    except KeyboardInterrupt:
+        return
+    except (ValueError, OSError, sqlite3.Error) as error:
+        parser.error(str(error))
 
 
 if __name__ == "__main__":

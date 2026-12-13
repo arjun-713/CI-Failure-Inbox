@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GitHub Actions monitoring · CI Failure Inbox</title>
+<link rel="preload" href="/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site.css">
+<script src="/shared.js" defer></script><script src="/site.js" defer></script>
+</head>
+<body>
+<header class="wrap"><div data-brand></div>
+<nav><a href="#preview">Product</a><a href="#workflow">How it works</a><a href="#faq">FAQ</a></nav>
+<div class="account"><div id="accountButton" hidden></div><a href="/login" class="signin">Sign in</a><a class="btn small" href="/login" id="open">Get started</a></div></header>
+<main>
+<section class="hero">
+<svg class="traces" viewBox="0 0 1440 540" preserveAspectRatio="none" aria-hidden="true">
+  <g fill="none" stroke-width="2" stroke="#d4d0ef">
+    <path d="M-10 112H119Q154 112 179 137L265 223Q290 248 326 248H417"/>
+    <path d="M-10 315H116Q151 315 176 290L217 249Q242 224 267 225"/>
+    <path d="M-10 395H200Q235 395 260 420L368 528"/>
+    <path d="M76 315Q111 315 136 340L166 370Q191 395 226 395" stroke-dasharray="5 6"/>
+    <path d="M1450 111H1320Q1285 111 1260 136L1200 196Q1175 221 1140 221H1040"/>
+    <path d="M1450 270H1363Q1328 270 1303 245L1251 193Q1232 174 1220 176" stroke-dasharray="5 6"/>
+    <path d="M1450 369H1248Q1213 369 1188 394L1060 522"/>
+    <path d="M1260 369Q1295 369 1320 344L1369 295Q1394 270 1429 270"/>
+  </g>
+  <g fill="#fbfaff" stroke="#b7b0e6" stroke-width="3">
+    <circle cx="75" cy="112" r="7"/><circle cx="75" cy="315" r="7"/><circle cx="325" cy="248" r="7"/>
+    <circle cx="213" cy="395" r="7"/><circle cx="1140" cy="221" r="7"/><circle cx="1374" cy="111" r="7"/>
+    <circle cx="1280" cy="369" r="7"/><circle cx="1380" cy="270" r="7"/>
+  </g>
+</svg>
+<div class="pin one" data-symbol="pull" aria-hidden="true"></div>
+<div class="pin two" data-symbol="repeated_failure" aria-hidden="true"></div>
+<div class="pin three" data-symbol="branch" aria-hidden="true"></div>
+<div class="pin four" data-symbol="passed_on_rerun" aria-hidden="true"></div>
+<div class="intro">
+<h1>Every CI failure,<br><em>in one inbox.</em></h1>
+<p>Track GitHub Actions across your repositories. See what broke, what passed on rerun, and what needs your attention.</p>
+<div class="buttons"><a class="btn primary" href="/login?next=/repositories%3Fconnect=1" data-symbol="right">Connect a repository</a>
+<a class="btn" href="/login?sample=1" data-symbol="run">Explore demo</a></div>
+</div>
+</section>
+<section id="preview" aria-label="Interactive sample workspace">
+  <div class="screen"><div class="bar"><div class="lights"><i></i><i></i><i></i></div>
+  <span data-symbol="repo">acme / checkout-api</span><small>Sample workspace</small></div>
+  <div class="pane"><div class="tabs">
+  <button data-symbol="inbox" aria-pressed="true">Incidents</button>
+  <button data-symbol="pull" aria-pressed="false">Pull requests</button>
+  <button data-symbol="push" aria-pressed="false">Pushes</button>
+  <button data-symbol="run" aria-pressed="false">Workflow runs</button>
+  </div><div id="sample" aria-live="polite"></div></div></div>
+</section>
+<section id="workflow" class="section wrap">
+<h2>Follow a failure from push to rerun.</h2>
+<div class="steps">
+<article><span data-symbol="repo"></span><h3>Connect a repository</h3><p>Choose a public repository from your GitHub account or paste a URL. Watch every contributor as a maintainer, or follow your own pull requests and pushes.</p></article>
+<article><span data-symbol="terminal"></span><h3>Find the failing step</h3><p>Send signed workflow jobs or import logs. A local model highlights the lines behind each diagnosis.</p></article>
+<article><span data-symbol="compare"></span><h3>Check the rerun</h3><p>Compare the first failure with the retry. See which jobs recovered, failed again, or need a closer look.</p></article>
+</div></section>
+<section id="faq" class="section wrap"><h2>Common questions</h2>
+<div><details><summary>Which repositories can I connect?</summary><p>Sign in with GitHub to pick from your public repositories, or paste any public GitHub URL. Private repositories need additional permissions and aren’t supported yet.</p></details>
+<details><summary>How often does activity update?</summary><p>Your local workspace checks GitHub about every 15 minutes while the server runs. The activity feed shows a recent snapshot. GitHub may delay events or limit requests. You can also configure signed webhooks for direct delivery.</p></details>
+<details><summary>What stays on my machine?</summary><p>Connections, activity, and incidents live in local SQLite files. Repository sync reads from GitHub. Analysis can run locally with Qwen or offline rules. Only an explicitly configured OpenAI worker sends excerpts to OpenAI.</p></details>
+<details><summary>Can I try it without a repository?</summary><p>Yes. <a href="/login?sample=1">Explore the demo</a> with five example repositories and ten incidents. It has a separate workspace that resets when the server stops.</p></details></div></section>
+</main>
+<footer class="wrap"><div data-brand></div><a href="/login">Open workspace →</a></footer>
+</body></html>

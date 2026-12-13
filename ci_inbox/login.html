@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in · CI Failure Inbox</title>
+<link rel="preload" href="/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site.css">
+<script src="/shared.js" defer></script><script src="/site.js" defer></script>
+</head>
+<body class="login"><header class="wrap"><div data-brand></div><a href="/" data-symbol="back">Home</a></header>
+<main><div class="card">
+<span class="mark" data-symbol="branch"></span>
+<h1>Open your workspace</h1>
+<p>Use your GitHub handle to find your own pull requests, pushes, and workflow runs.</p>
+<form id="login">
+<label for="handle">GitHub handle</label>
+<div class="field"><span>@</span><input id="handle" type="text" autocomplete="username" maxlength="39" placeholder="your-handle" required></div>
+<div role="alert" id="error"></div>
+<button class="btn primary" data-symbol="right" id="enter">Continue locally</button>
+<div class="divider">or</div>
+<button class="btn" type="button" id="example" data-symbol="run">Explore demo as @alex-dev</button>
+</form>
+<p class="note" id="note">Demo sign-in only. Your handle filters activity without verifying identity. Everyone using this server shares the local workspace.</p>
+</div></main></body></html>

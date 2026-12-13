@@ -1,0 +1,68 @@
+@font-face {
+  font-family: Geist;
+  src: url("/geist.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("/geist-mono.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+:root {
+  color-scheme: dark;
+  --bg: #101113;
+  --rail: #151619;
+  --raised: #1b1c20;
+  --hover: #222329;
+  --border: #2b2d33;
+  --edge: #373940;
+  --ink: #f1f2f6;
+  --copy: #c8cad3;
+  --muted: #9a9ea9;
+  --accent: #b2a4ff;
+  --active: #27253a;
+  --active-edge: #484163;
+  --red: #ff858b;
+  --green: #5ad6a0;
+  --gold: #f4bd61;
+  --blue: #88baff;
+  --code: #0c0d10;
+  --code-text: #dadde7;
+  --shadow: #0006;
+  --mono: "Geist Mono", ui-monospace, monospace;
+  --header: 62px;
+  font: 14px/1.5 Geist, sans-serif;
+  color: var(--ink);
+  background: var(--bg);
+  font-variant-numeric: tabular-nums;
+  caret-color: var(--accent);
+  -webkit-font-smoothing: antialiased;
+}
+:root[data-theme=light] {
+  color-scheme: light;
+  --bg: #fff;
+  --rail: #f8f8fb;
+  --raised: #fff;
+  --hover: #ededf3;
+  --border: #e2e3ea;
+  --edge: #d4d5df;
+  --ink: #191a24;
+  --copy: #404250;
+  --muted: #636676;
+  --accent: #6043bc;
+  --active: #efebff;
+  --active-edge: #cfc4f3;
+  --red: #bc3548;
+  --green: #087459;
+  --gold: #935800;
+  --blue: #315dba;
+  --code: #f8f9fc;
+  --code-text: #303347;
+  --shadow: #22223c1a;
+}
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--edge) transparent; }
+[hidden] { display: none !important; }
+::selection { background: #7561d4; color: white; }
+body, h1, h2, h3, p, dl, dd, ol, pre { margin: 0; }

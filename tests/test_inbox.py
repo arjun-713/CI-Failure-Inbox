@@ -7,7 +7,7 @@ import time
 import unittest
 
 from agents import inspect
-from inbox import connect, submit, tick
+from inbox import connect, read_incident, submit, tick
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -64,6 +64,17 @@ class Incidents(unittest.TestCase):
         tick(self.db, 104, 3)
         self.assertEqual(self.shown()["status"], "needs_review")
 
+    def test_imported_log_is_durable_and_redacted_before_queueing(self):
+        path = Path(self.directory.name) / "build.log"
+        path.write_text("setup\n\nAssertionError: token=example", encoding="utf-8")
+        self.run_cli("event", "f-1", "case-1", "failure", "--log-file", str(path))
+        path.unlink()
+        self.assertNotIn("example", self.db.execute("SELECT log FROM delivery").fetchone()[0])
+        self.run_cli("worker", "--once")
+        entry = self.shown()["timeline"][0]
+        self.assertEqual(entry["evidence"], {"3": "AssertionError: token=[REDACTED]"})
+        self.assertEqual(entry["source"], "file")
+
     def test_on_time_event_processed_after_deadline(self):
         submit(self.db, "evt-1", "case-1", "failure", "test", 100)
         tick(self.db, 100, 3)
@@ -77,6 +88,31 @@ class Incidents(unittest.TestCase):
         submit(self.db, "evt-2", "case-1", "rerun", "runner", 101)
         tick(self.db, 101, 10)
         self.assertEqual(self.shown()["status"], "needs_review")
+
+    def test_incident_read_keeps_status_and_timeline_in_one_snapshot(self):
+        self.db.execute("PRAGMA journal_mode=WAL")
+        writer = connect(self.path)
+        self.addCleanup(writer.close)
+        submit(writer, "evt-1", "case-1", "failure", "test", 100)
+        tick(writer, 100, 10)
+        submit(writer, "evt-2", "case-1", "rerun", "pass", 101)
+
+        row_factory = self.db.row_factory
+        processed = False
+
+        def commit_rerun_during_read(cursor, row):
+            nonlocal processed
+            if not processed:
+                processed = tick(writer, 101, 10)
+            return row_factory(cursor, row)
+
+        self.db.row_factory = commit_rerun_during_read
+        view = read_incident(self.db, "case-1")
+        self.db.row_factory = row_factory
+        self.assertTrue(processed)
+        self.assertEqual(view["status"], "waiting")
+        self.assertEqual([entry["step"] for entry in view["timeline"]], ["waiting_for_rerun"])
+        self.assertEqual(self.shown()["status"], "passed_on_rerun")
 
     def test_model_roles_handoff_and_invalid_citation_fallback(self):
         log = "setup complete\nAssertionError: expected 200, got 500"
@@ -95,6 +131,15 @@ class Incidents(unittest.TestCase):
         outcome, fallback = inspect(log, lambda *args: {"line_ids": [999]})
         self.assertTrue(fallback)
         self.assertEqual(outcome["mode"], "baseline")
+
+    def test_redaction_preserves_log_line_numbers(self):
+        log = "TOKEN=\n\nAssertionError: expected 200, got 500; api_key=demo-secret"
+        outcome, fallback = inspect(log)
+        self.assertFalse(fallback)
+        self.assertEqual(outcome["diagnosis"], {"label": "test_failure", "line_ids": [3]})
+        self.assertEqual(outcome["evidence"], {
+            3: "AssertionError: expected 200, got 500; api_key=[REDACTED]",
+        })
 
 
 if __name__ == "__main__":
