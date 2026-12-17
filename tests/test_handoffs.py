@@ -75,13 +75,15 @@ class Handoffs(unittest.TestCase):
         link, prompt = self.agent.call_args.args
         self.assertEqual(link["session"],SESSION)
         self.assertEqual(prompt, (
-            f"CI failed · {REPO}@{self.sha[:10]} (main)\n"
+            "Fix this CI failure and confirm the check passes.\n\n"
+            f"{REPO}@{self.sha[:10]} (main)\n"
             'CI / Test 123 · test failure\n'
             'L2  "AssertionError: expected 1 token=[REDACTED]"\n'
             f"https://github.com/{REPO}/actions/runs/17/job/123"))
         self.assertIn("AssertionError",prompt)
         self.assertNotIn("private",prompt)
         self.assertNotIn("setup",prompt)
+        self.assertEqual(self.view(case)["prompt"], prompt)
         self.assertEqual(self.view(case)["request"]["status"],"sent")
         self.assertEqual(read_incident(self.db,case)["status"],"waiting")
 
@@ -208,11 +210,21 @@ class Commands(unittest.TestCase):
             self.assertEqual((Path(temp) / "brief.txt").read_text(),message)
             self.assertEqual((Path(temp) / "argv.txt").read_text().splitlines()[-3:], ["resume",SESSION,"-"])
 
-    def test_summary_is_context_and_carries_no_instructions(self):
+    def test_summary_requests_a_fix_without_assuming_a_cause(self):
         first = {"identity": {"case_id": "build-1"}, "diagnosis": {"label":"unknown","line_ids":[]},
                  "summary": True, "evidence":{"1":"Tests exited with code 1"}}
         self.assertEqual(handoffs.prompt(first),
-                         'CI failed · build-1\ncause unclear\nContext  "Tests exited with code 1"')
+                         'Fix this CI failure and confirm the check passes.\n\n'
+                         'build-1\ncause unclear\nContext  "Tests exited with code 1"')
+
+    def test_runner_failure_allows_reporting_a_blocker(self):
+        first = {"identity": {"case_id": "build-1"},
+                 "diagnosis": {"label": "runner_error","line_ids": [1]},
+                 "evidence": {"1": "runner disconnected"}}
+        self.assertIn("report what's blocking the run", handoffs.prompt(first))
+        resolved = {"timeline": [first], "status": "passed_on_rerun"}
+        self.assertEqual(handoffs.describe(None, resolved, False)["prompt"],
+                         'build-1\nrunner error\nL1  "runner disconnected"')
 
     @patch.dict(os.environ, {"CLERK_SECRET_KEY":"test","OPENAI_API_KEY":"test"})
     @patch("ci_inbox.handoffs.shutil.which",return_value="/fixtures/agent")

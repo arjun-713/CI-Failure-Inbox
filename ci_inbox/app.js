@@ -229,7 +229,8 @@ function repairPanel(item) {
   } else {
     info.textContent = "This incident has finished tracking. The initial diagnosis is available for reference.";
   }
-  details.append(node("div","raw",node("div","logbar","Initial diagnosis",copyPrompt),
+  const briefTitle = item.status === "passed_on_rerun" ? "Initial diagnosis" : "Repair prompt";
+  details.append(node("div","raw",node("div","logbar",briefTitle,copyPrompt),
     node("pre","",prompt)),info,actions);
   return details;
 }

@@ -128,8 +128,8 @@ def public_links(db):
     return [dict(row) for row in rows]
 
 
-def prompt(first):
-    """A short failure report. The receiving session already knows its task."""
+def prompt(first, *, actionable=True):
+    """Give the session a goal and the evidence, leaving the approach open."""
     identity = first["identity"]
     diagnosis = first["diagnosis"]
     evidence = first.get("evidence", {})
@@ -146,7 +146,14 @@ def prompt(first):
         where += " (" + short(identity["branch"], 60) + ")"
     job = " / ".join(short(identity[k], 90) for k in ("workflow","job") if identity.get(k))
     label = diagnosis["label"].replace("_", " ") if diagnosis["label"] != "unknown" else "cause unclear"
-    lines = ["CI failed · " + where, (job + " · " if job else "") + label]
+    lines = []
+    if actionable:
+        if diagnosis["label"] == "runner_error":
+            lines.append("Investigate this CI runner failure. Fix it if possible or report what's blocking the run.")
+        else:
+            lines.append("Fix this CI failure and confirm the check passes.")
+        lines.append("")
+    lines.extend([where, (job + " · " if job else "") + label])
     citations = [str(n) for n in diagnosis["line_ids"] if str(n) in evidence]
     for number in (citations or list(evidence))[:3]:
         prefix = "L" + number if citations and not first.get("summary") else "Context"
@@ -171,7 +178,7 @@ def matches(db, first):
 
 def describe(db, item, signed_in):
     first = item["timeline"][0]
-    result = {"prompt": prompt(first), "targets": []}
+    result = {"prompt": prompt(first, actionable=item["status"] != "passed_on_rerun"), "targets": []}
     if not signed_in:
         return result
     identity = first["identity"]
