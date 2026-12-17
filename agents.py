@@ -59,9 +59,10 @@ def evidence_agent(log, model=None):
     rows = log_rows(log)
     if model:
         result = model("Find the CI failure. Return JSON with line_ids, a list of up to three "
-                       "integer keys from the input. Select the error message and its direct "
-                       "evidence. Ignore setup, recovered errors, and cleanup. If there is no "
-                       "evidence, return an empty list.", rows, {
+                       "integer keys from the input. Prioritize the exception or assertion message, "
+                       "the failing test name and mismatched values. Skip totals and exit codes "
+                       "when a specific error is available. Ignore setup, recovered errors, and cleanup. "
+                       "If there is no evidence, return an empty list.", rows, {
             "type": "object", "properties": {"line_ids": {
                 "type": "array", "items": {"type": "integer"}, "maxItems": 3}},
             "required": ["line_ids"], "additionalProperties": False,

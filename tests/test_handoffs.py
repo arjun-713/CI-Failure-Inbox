@@ -119,6 +119,27 @@ class Handoffs(unittest.TestCase):
         handoffs.service(self.db)
         self.agent.assert_not_called()
 
+    def test_only_untracked_finder_metadata_is_ignored(self):
+        (self.root / ".DS_Store").write_text("metadata")
+        self.assertEqual(handoffs.checkout_state(self.root, REPO, clean=True), ("main", self.sha))
+        unrelated = self.root / "notes\n?? .DS_Store"
+        unrelated.write_text("work")
+        with self.assertRaises(ValueError):
+            handoffs.checkout_state(self.root, REPO, clean=True)
+        unrelated.unlink()
+        self.git("add", ".DS_Store")
+        with self.assertRaises(ValueError):
+            handoffs.checkout_state(self.root, REPO, clean=True)
+
+    def test_local_probe_never_dispatches_through_normal_relay(self):
+        self.pair("claude")
+        case = self.incident()
+        with self.db:
+            self.db.execute("UPDATE timeline SET details=json_set(details,'$.source','local_ci')")
+        handoffs.service(self.db)
+        self.assertEqual(self.view(case)["request"]["status"], "blocked")
+        self.agent.assert_not_called()
+
     def test_moved_checkout_and_paused_repository(self):
         self.pair()
         case = self.incident()
@@ -197,6 +218,7 @@ class Commands(unittest.TestCase):
     @patch("ci_inbox.handoffs.shutil.which",return_value="/fixtures/agent")
     @patch("ci_inbox.handoffs.subprocess.run")
     def test_prompt_is_data_and_env_is_minimal(self, run, which):
+        run.return_value.stdout = json.dumps(dict(session_id=SESSION, is_error=False, subtype="success"))
         for agent in handoffs.TOOLS:
             link = dict(agent=agent,session=SESSION,checkout="/tmp/fixture")
             handoffs.run_agent(link, "untrusted log text")
@@ -208,3 +230,23 @@ class Commands(unittest.TestCase):
             self.assertNotIn("OPENAI_API_KEY",options["env"])
             self.assertNotIn("CLERK_SECRET_KEY",options["env"])
             self.assertFalse(options.get("shell"))
+
+    @patch("ci_inbox.handoffs.executable_for", return_value="/fixtures/claude")
+    @patch("ci_inbox.handoffs.subprocess.run")
+    def test_delivery_check_disables_tools_and_verifies_session(self, run, which):
+        link = dict(agent="claude",session=SESSION,checkout="/tmp/fixture")
+        for response in ("invalid", "[]", json.dumps(dict(session_id="other",is_error=False,subtype="success")),
+                         json.dumps(dict(session_id=SESSION,is_error=True,subtype="success"))):
+            run.return_value.stdout = response
+            with self.assertRaises(subprocess.SubprocessError):
+                handoffs.run_agent(link, "brief", delivery_only=True)
+        run.return_value.stdout = json.dumps(dict(session_id=SESSION,is_error=False,subtype="success"))
+        handoffs.run_agent(link, "brief", delivery_only=True)
+        cmd, = run.call_args.args
+        self.assertEqual(cmd[cmd.index("--tools")+1], "")
+        self.assertIn("--safe-mode", cmd)
+        self.assertIn("--strict-mcp-config", cmd)
+        self.assertEqual(cmd[cmd.index("--resume")+1], SESSION)
+        self.assertEqual(run.call_args.kwargs["input"], "brief")
+        with self.assertRaises(ValueError):
+            handoffs.run_agent(dict(link,agent="codex"), "brief", delivery_only=True)

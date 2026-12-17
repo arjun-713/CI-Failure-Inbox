@@ -64,8 +64,12 @@ def checkout_state(path, repo, *, clean=False):
     if origin not in {prefix + repo.lower() for prefix in
                       ("git@github.com:", "https://github.com/", "ssh://git@github.com/")}:
         raise ValueError("Git origin does not match the connected GitHub repository.")
-    if clean and git("status", "--porcelain", "--untracked-files=normal"):
-        raise ValueError("Checkout has local changes. Use the prompt manually.")
+    if clean:
+        entries = git("status", "--porcelain", "-z", "--untracked-files=all").split("\0")
+        for entry in filter(None, entries):
+            if entry.startswith("?? ") and Path(entry[3:]).name == ".DS_Store":
+                continue
+            raise ValueError("Checkout has local changes. Use the prompt manually.")
     return git("symbolic-ref", "--short", "HEAD"), git("rev-parse", "HEAD")
 
 
@@ -158,7 +162,7 @@ def prompt(first):
 def matches(db, first):
     identity = first["identity"]
     sha = identity.get("head_sha", "")
-    if first.get("source") != "github" or not SHA.fullmatch(sha):
+    if first.get("source") not in ("github", "local_ci") or not SHA.fullmatch(sha):
         return []
     return db.execute("""SELECT s.* FROM coding_sessions s JOIN repositories r ON r.name=s.repository
                          WHERE r.paused=0 AND r.sample=0 AND s.repository=? AND s.sha=? AND s.branch=?""",
@@ -210,7 +214,7 @@ def request(db, case, target=None):
         return bool(added.rowcount)
 
 
-def run_agent(link, text):
+def run_agent(link, text, *, delivery_only=False):
     # Keep credentials from Clerk and the inbox model out of the child environment.
     agent, session, cwd = link["agent"],link["session"],link["checkout"]
     executable = executable_for(agent)
@@ -220,15 +224,29 @@ def run_agent(link, text):
            if k in os.environ}
     commands = {
         "codex": ["exec","-C",cwd,"--sandbox","workspace-write","resume",session,"-"],
-        "claude": ["--print","--resume",session,"--permission-mode","default"],
+        "claude": ["--print","--resume",session,"--output-format","json"],
         "opencode": ["run","--session",session],
         "cursor": ["--print","--resume",session],
     }
-    subprocess.run([executable,*commands[agent]], cwd=cwd, input=text, text=True, env=env,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=900, check=True)
+    if delivery_only:
+        if agent != "claude":
+            raise ValueError("Delivery checks require Claude Code.")
+        commands["claude"] += ["--safe-mode","--strict-mcp-config","--no-chrome",
+                               "--permission-mode","dontAsk","--tools",""]
+    result = subprocess.run([executable,*commands[agent]], cwd=cwd, input=text, text=True, env=env,
+                            stdout=subprocess.PIPE if agent == "claude" else subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, timeout=900, check=True)
+    if agent == "claude":
+        try:
+            receipt = json.loads(result.stdout)
+        except json.JSONDecodeError:
+            receipt = None
+        if (not isinstance(receipt, dict) or receipt.get("session_id") != session
+                or receipt.get("is_error") is not False or receipt.get("subtype") != "success"):
+            raise subprocess.SubprocessError("Unverified Claude Code delivery")
 
 
-def dispatch(db):
+def dispatch(db, *, delivery_only=False):
     """Record the attempt before launching. An interrupted dispatch must never be auto-replayed."""
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -249,11 +267,17 @@ def dispatch(db):
         link = next((r for r in matches(db,first) if r["id"] == row["link"]), None)
         if not link:
             raise ValueError("The repository or session is no longer active.")
-        state = checkout_state(link["checkout"],link["repository"],clean=True)
+        if first["source"] == "local_ci" and not delivery_only:
+            raise ValueError("Local probes require a tools-disabled delivery check.")
+        # The explicit CLI probe disables every tool, hook and MCP server. Normal
+        # handoffs always require a clean tree, even if the agent is Claude.
+        state = checkout_state(link["checkout"],link["repository"],clean=not delivery_only)
         if state != (link["branch"],link["sha"]):
             raise ValueError("The checkout moved since this build. Check the current commit.")
-        run_agent(link, prompt(first))
+        run_agent(link, prompt(first), delivery_only=delivery_only)
         status, message = "sent", "Agent command completed. Verify the local changes and tests."
+        if link["agent"] == "claude":
+            message = "Claude Code confirmed the selected session."
     except ValueError as exc:
         status, message = "blocked", str(exc)
     except (OSError, subprocess.SubprocessError):
@@ -263,7 +287,7 @@ def dispatch(db):
                    (status,message,time.time(),case))
 
 
-def service(db):
+def service(db, *, delivery_only=False):
     if db.execute("SELECT 1 FROM coding_sessions WHERE automatic=1 LIMIT 1").fetchone():
         candidates = db.execute("""
             SELECT DISTINCT i.case_id FROM incidents i JOIN timeline t USING(case_id)
@@ -278,7 +302,7 @@ def service(db):
             if request(db,case):
                 break
     if db.execute("SELECT 1 FROM repair_requests WHERE status='queued' LIMIT 1").fetchone():
-        dispatch(db)
+        dispatch(db, delivery_only=delivery_only)
 
 
 def relay(path, stopped):

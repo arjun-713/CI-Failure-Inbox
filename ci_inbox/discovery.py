@@ -81,13 +81,13 @@ def indexed_sessions(path, codex, opencode, cursor, claude):
     extra = " AND agent_role IS NULL" if "agent_role" in columns else ""
     for sid, updated, branch, sha in rows(codex, f"""SELECT id,updated_at,git_branch,git_sha FROM threads
                 WHERE cwd=? AND archived=0 {extra} ORDER BY updated_at DESC LIMIT 40""", (directory,)):
-        yield "codex", sid, updated, branch, sha
+        yield "codex", sid, updated, branch, sha, None
 
     for table in ("session_v2", "session"):
         for sid, updated in rows(opencode, f"""SELECT id,time_updated FROM {table}
                 WHERE directory=? AND parent_id IS NULL AND time_archived IS NULL
                 ORDER BY time_updated DESC LIMIT 40""", (directory,)):
-            yield "opencode", sid, updated, None, None
+            yield "opencode", sid, updated, None, None, None
 
     # Claude filenames are session IDs. Do not open the JSONL transcripts.
     project = claude/"projects"/re.sub(r"[^a-zA-Z0-9]", "-", directory)
@@ -95,7 +95,8 @@ def indexed_sessions(path, codex, opencode, cursor, claude):
         for entry in project.glob("*.jsonl"):
             try:
                 if not entry.is_symlink() and entry.is_file():
-                    yield "claude", entry.stem, entry.stat().st_mtime, None, None
+                    info = entry.stat()
+                    yield "claude", entry.stem, info.st_mtime, None, None, getattr(info, "st_birthtime", None)
             except OSError:
                 continue
 
@@ -106,14 +107,14 @@ def indexed_sessions(path, codex, opencode, cursor, claude):
             for sid, in rows(index, f"""
                     SELECT item.value FROM ItemTable t, json_each(CAST(t.value AS TEXT),'$.{key}') item
                     WHERE t.key='composer.composerData' AND item.type='text' LIMIT 40"""):
-                yield "cursor", sid, 0, None, None
+                yield "cursor", sid, 0, None, None, None
         for sid, updated in rows(index, """
                 SELECT json_extract(item.value,'$.composerId'),
                        coalesce(json_extract(item.value,'$.lastUpdatedAt'),json_extract(item.value,'$.createdAt'))
                 FROM ItemTable t, json_each(CAST(t.value AS TEXT),'$.allComposers') item
                 WHERE t.key='composer.composerData' AND NOT coalesce(json_extract(item.value,'$.isArchived'),0)
                 ORDER BY 2 DESC LIMIT 40"""):
-            yield "cursor", sid, updated, None, None
+            yield "cursor", sid, updated, None, None, None
 
 
 @dataclass(frozen=True)
@@ -151,21 +152,43 @@ def discover(repo, home=None):
                 continue
             visited.add(path)
             branch, sha = handoffs.checkout_state(path,repo)
-            stamp = int(subprocess.check_output(["git","-C",str(path),"log","-1","--format=%ct"],
-                                                stderr=subprocess.DEVNULL,timeout=4))
+            metadata = subprocess.check_output(
+                ["git","-C",str(path),"log","-1","--format=%ct%n%(trailers:key=Co-authored-by,valueonly)",sha],
+                stderr=subprocess.DEVNULL,timeout=4).decode(errors="replace").splitlines()
+            if not metadata:
+                continue
+            stamp = int(metadata[0])
+            coauthors = {line.split()[0].lower() for line in metadata[1:] if line.strip()}
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             continue
         checkouts.append({"folder":path.name,"branch":branch,"commit":sha[:8]})
-        for agent,sid,updated,recorded_branch,recorded_sha in indexed_sessions(path,codex,opencode,cursor,claude):
+        for agent,sid,updated,recorded_branch,recorded_sha,created in indexed_sessions(path,codex,opencode,cursor,claude):
             if not handoffs.valid_session(agent,sid) or (recorded_branch and recorded_branch != branch):
                 continue
             when = updated if isinstance(updated, (int,float)) else 0
             if when > 10**11:
                 when /= 1000
-            confidence = "commit" if recorded_sha == sha else "recent" if abs(when-stamp) <= 1800 else "folder"
+            confidence = "folder"
+            if recorded_sha == sha:
+                confidence = "commit"
+            elif not recorded_sha:
+                nearby = abs(when-stamp) <= 1800
+                spans_commit = created is not None and created <= stamp <= when
+                if agent in coauthors and (nearby or spans_commit):
+                    confidence = "coauthor"
+                elif nearby:
+                    confidence = "recent"
             found[agent,sid,path] = Match(agent,sid,path,branch,sha,when,confidence)
-    order = {"commit":0,"recent":1,"folder":2}
+    order = {"commit":0,"coauthor":1,"recent":2,"folder":3}
     return checkouts, sorted(found.values(),key=lambda m:(order[m.confidence],-m.updated))[:40]
+
+
+def recommended(matches, agent=None):
+    """Suggest a unique match. Attribution never authorizes a send."""
+    for signal in ("commit", "coauthor"):
+        candidates = [m for m in matches if m.confidence == signal and (agent is None or m.agent == agent)]
+        if candidates:
+            return candidates[0] if len(candidates) == 1 else None
 
 
 def handle(db, workspace, name, data):
@@ -176,9 +199,12 @@ def handle(db, workspace, name, data):
     checkouts, matches = discover(name)
     if data["action"] == "discover":
         tools = {a:bool(handoffs.executable_for(a)) for a in handoffs.TOOLS}
+        preferred = recommended(matches)
+        by_agent = {agent: recommended(matches, agent) for agent in tools}
         return {"checkouts":checkouts, "tools":tools, "sessions":[
             dict(token=m.token(workspace,name),agent=m.agent,suffix=m.session[-6:],folder=m.path.name,
-                 branch=m.branch,commit=m.sha[:8],updated=m.updated,match=m.confidence)
+                 branch=m.branch,commit=m.sha[:8],updated=m.updated,match=m.confidence,
+                 recommended=m == preferred, recommendedForAgent=m == by_agent[m.agent])
             for m in matches]}
     if data["action"] != "pair" or type(data.get("automatic")) is not bool or data.get("confirm") is not True:
         raise ValueError("Choose a session and confirm the handoff mode.")

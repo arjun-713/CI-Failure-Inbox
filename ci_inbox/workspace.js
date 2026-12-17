@@ -332,7 +332,7 @@ async function pairAgent(name) {
       "Found the checkout on " + checkouts[0].branch + ". No matching sessions appeared in the local indexes. Open the project in your coding tool and scan again." :
       "No checkout with this GitHub origin was found. Check the project folder or use manual pairing."));
   } else {
-    const signals = {commit:"Commit matches",recent:"Active near commit",folder:"Same checkout"};
+    const signals = {commit:"Commit matches",coauthor:"Co-author and session dates match",recent:"Active near commit",folder:"Same checkout"};
     panel.append(text("Choose the session to receive failure briefs for this commit.", "hint"));
     const options = block("sessionList");
     const mode = select("handoffMode","Handoff",{"manual":"Ask before sending","auto":"Send automatically"},"manual");
@@ -359,8 +359,27 @@ async function pairAgent(name) {
     },"btn primary");
     connect.disabled = true;
     const available = sessions.filter(s=>tools[s.agent]);
-    const exact = available.filter(s=>s.match==="commit");
-    const preferred = exact.length === 1 ? exact[0] : available.length === 1 ? available[0] : null;
+    const preferred = available.find(s=>s.recommended);
+    const agents = [...new Set(available.map(s=>s.agent))];
+    if (agents.length > 1) {
+      const filter = select("sessionAgent","Coding tool",Object.fromEntries([
+        ["all","All tools"],...agents.map(key=>[key,agentNames[key]])
+      ]),"all");
+      filter.onchange = ()=>{
+        const all = filter.value === "all";
+        selected = undefined;
+        connect.disabled = true;
+        error.textContent = "";
+        options.querySelectorAll("input").forEach((input,i)=>{
+          const session = sessions[i];
+          const visible = all || session.agent === filter.value;
+          input.closest("label").hidden = !visible;
+          input.checked = visible && !input.disabled && (all ? session.recommended : session.recommendedForAgent);
+          if (input.checked) input.onchange();
+        });
+      };
+      panel.append(block("reviewForm",node("label","","Coding tool",filter)));
+    }
     for (const session of sessions) {
       const input = node("input","");
       input.type = "radio";

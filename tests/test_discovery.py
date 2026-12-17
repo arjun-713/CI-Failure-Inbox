@@ -6,12 +6,13 @@ from pathlib import Path
 import re
 import sqlite3
 import subprocess
+import time
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from ci_inbox import discovery, handoffs, monitor
-from inbox import connect
+from inbox import connect, read_incident, submit, tick
 
 REPO = "acme/checkout"
 SID = "12345678-1234-1234-1234-123456789012"
@@ -99,6 +100,25 @@ class Discovery(unittest.TestCase):
                          (str(self.path),"claude",SID,0))
         self.assertFalse(self.db.execute("SELECT * FROM repair_requests").fetchall())
 
+    def test_coauthor_recommendation_requires_unique_session_and_explicit_pairing(self):
+        self.assertFalse(self.scan()["sessions"][0]["recommended"])
+        self.git("-c","user.name=Test","-c","user.email=fixture@example.org","-c","commit.gpgsign=false",
+                 "commit","--allow-empty","-qm","test\n\nCo-authored-by: Claude Code <bot@example.org>")
+        self.sha = self.git("rev-parse","HEAD")
+        session, = self.scan()["sessions"]
+        self.assertTrue(session["recommended"])
+        self.assertEqual(session["match"], "coauthor")
+        self.index(".codex/state_5.sqlite",
+                   "CREATE TABLE threads(id,cwd,updated_at,git_branch,git_sha,archived,git_origin_url)",[
+            ("INSERT INTO threads VALUES(?,?,?,?,?,0,NULL)", (sid,str(self.path),101,"main",self.sha))
+            for sid in (SID,"2"+SID[1:])])
+        sessions = self.scan()["sessions"]
+        self.assertFalse(any(s["recommended"] for s in sessions))
+        self.assertEqual([s["agent"] for s in sessions if s["recommendedForAgent"]], ["claude"])
+        self.claude.with_name("2"+self.claude.name[1:]).touch()
+        self.assertFalse(any(s["recommendedForAgent"] for s in self.scan()["sessions"]))
+        self.assertFalse(handoffs.public_links(self.db))
+
     def test_stale_selection_or_different_workspace_cannot_pair(self):
         payload = self.selection()
         with self.assertRaises(ValueError):
@@ -107,6 +127,32 @@ class Discovery(unittest.TestCase):
         with self.assertRaises(ValueError):
             discovery.handle(self.db,"workspace",REPO,payload)
         self.assertFalse(handoffs.public_links(self.db))
+
+    def test_local_probe_resumes_recommended_session_only_once(self):
+        self.git("-c","user.name=Test","-c","user.email=fixture@example.org","-c","commit.gpgsign=false",
+                 "commit","--allow-empty","-qm","test\n\nCo-authored-by: Claude Code <bot@example.org>")
+        target, = [s for s in self.scan()["sessions"] if s["recommendedForAgent"]]
+        discovery.handle(self.db, "workspace", REPO, dict(action="pair",token=target["token"],
+                                                        confirm=True,automatic=True))
+        log = "AssertionError: expected 2"
+        identity = dict(repository=REPO,branch="main",head_sha=self.git("rev-parse","HEAD"),job="probe")
+        event = dict(source="local_ci",identity=identity,run_attempt=1,log=log,digest="test")
+        submit(self.db,"failed","probe","failure","job",time.time(),fixtures={"job":log},delivery=event)
+        tick(self.db,time.time(),600)
+        (self.path / "unfinished").write_text("original")
+        binary = self.home / "fixture-claude"
+        binary.write_text('#!/bin/sh\nset -eu\n[ "$2" = "--resume" ]\n'
+                          'cat >> ../received\n'
+                          'printf \'{"subtype":"success","is_error":false,"session_id":"%s"}\\n\' "$3"\n')
+        binary.chmod(0o700)
+        with patch.object(handoffs,"executable_for",return_value=str(binary)):
+            handoffs.service(self.db,delivery_only=True)
+            handoffs.service(self.db,delivery_only=True)
+        row, = self.db.execute("SELECT * FROM repair_requests")
+        self.assertEqual((row["status"], row["agent"]), ("sent","claude"))
+        self.assertEqual((self.path / "unfinished").read_text(),"original")
+        first = read_incident(self.db,"probe")["timeline"][0]
+        self.assertEqual((self.path.parent / "received").read_text(), handoffs.prompt(first))
 
     def test_missing_tool_or_missing_index_cannot_pair(self):
         payload = self.selection()
