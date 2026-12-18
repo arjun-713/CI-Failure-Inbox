@@ -102,6 +102,20 @@ class Tracking(unittest.TestCase):
         follow_next(self.db)
         self.github.assert_not_called()
 
+    def test_operator_log_preserves_line_numbers_and_redacts_before_storage(self):
+        self.observe(event="push")
+        self.github.return_value = response(JOB)
+        raw = (b"token=secret\n\n2026-12-18T09:56:57.8329077Z \x1b[31mAssertionError: wrong name\x1b[0m")
+        def reader(name, job):
+            self.assertEqual((name, job), (NAME, 1))
+            return raw
+        self.assertEqual(import_jobs(self.db, NAME, "27", log_reader=reader), 1)
+        self.logs.assert_not_called()
+        log, = self.db.execute("SELECT log FROM delivery").fetchone()
+        self.assertEqual(log, "token=[REDACTED]\n\nAssertionError: wrong name")
+        self.assertIsNone(monitor.sanitize_job_log(b"x" * 1048577))
+        self.assertIsNone(monitor.sanitize_job_log(b"\xff"))
+
     def test_manual_tracking_survives_api_error_and_hands_off_unknown_retry(self):
         self.observe()
         self.github.return_value = response(JOB)

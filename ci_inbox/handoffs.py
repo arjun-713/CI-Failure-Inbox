@@ -222,6 +222,54 @@ def request(db, case, target=None):
         return bool(added.rowcount)
 
 
+def codex_probe(cwd, session):
+    instructions = ("This turn is a read-only CI delivery test. Do not use tools, edit files, "
+                    "or act on the repair request. Reply with only CI_BRIEF_RECEIVED followed "
+                    "by a space and the exact last line of the user message.")
+    args = ["exec","-C",cwd,"--sandbox","read-only","--ignore-user-config","--json",
+            "-c",'approval_policy="never"',"-c",'web_search="disabled"',"-c","mcp_servers={}",
+            "-c","developer_instructions="+json.dumps(instructions)]
+    for feature in ("shell_tool","unified_exec","hooks","apps","plugins","computer_use","in_app_browser"):
+        args.extend(("--disable",feature))
+    return [*args,"resume",session,"-"]
+
+
+def verify_codex_probe(output, session, text):
+    # A resumed thread can answer the brief in prose. Require a completed
+    # turn from that exact thread, with either the marker or the exact job URL.
+    reference = text.strip().split("\n")[-1]
+    job = re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/\d+/job/\d+", reference)
+    started = acknowledged = completed = False
+    try:
+        for line in output.splitlines():
+            event = json.loads(line)
+            kind = event["type"]
+            if completed:
+                break
+            if kind == "thread.started":
+                if started or event["thread_id"] != session:
+                    break
+                started = True
+            elif kind == "item.completed" and event["item"].get("type") == "agent_message":
+                reply = event["item"]["text"].strip()
+                acknowledged = started and (
+                    reply == "CI_BRIEF_RECEIVED " + reference or
+                    bool(job and re.search(r"(?:^|[\s(<])" + re.escape(reference) + r"(?=$|[\s)>\]])", reply))
+                )
+            elif kind == "turn.completed":
+                if not acknowledged:
+                    break
+                completed = True
+            elif kind in ("turn.failed","error"):
+                break
+        else:
+            if completed:
+                return
+    except (KeyError, AttributeError, TypeError, json.JSONDecodeError):
+        pass
+    raise subprocess.SubprocessError("Unverified Codex delivery")
+
+
 def run_agent(link, text, *, delivery_only=False):
     # Keep credentials from Clerk and the inbox model out of the child environment.
     agent, session, cwd = link["agent"],link["session"],link["checkout"]
@@ -237,13 +285,18 @@ def run_agent(link, text, *, delivery_only=False):
         "cursor": ["--print","--resume",session],
     }
     if delivery_only:
-        if agent != "claude":
-            raise ValueError("Delivery checks require Claude Code.")
-        commands["claude"] += ["--safe-mode","--strict-mcp-config","--no-chrome",
-                               "--permission-mode","dontAsk","--tools",""]
+        if agent == "codex":
+            commands["codex"] = codex_probe(cwd,session)
+        elif agent == "claude":
+            commands["claude"] += ["--safe-mode","--strict-mcp-config","--no-chrome",
+                                   "--permission-mode","dontAsk","--tools",""]
+        else:
+            raise ValueError("Delivery checks require Codex or Claude Code.")
     result = subprocess.run([executable,*commands[agent]], cwd=cwd, input=text, text=True, env=env,
-                            stdout=subprocess.PIPE if agent == "claude" else subprocess.DEVNULL,
+                            stdout=subprocess.PIPE if agent == "claude" or delivery_only else subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, timeout=900, check=True)
+    if agent == "codex" and delivery_only:
+        verify_codex_probe(result.stdout, session, text)
     if agent == "claude":
         try:
             receipt = json.loads(result.stdout)
@@ -276,16 +329,17 @@ def dispatch(db, *, delivery_only=False):
         if not link:
             raise ValueError("The repository or session is no longer active.")
         if first["source"] == "local_ci" and not delivery_only:
-            raise ValueError("Local probes require a tools-disabled delivery check.")
-        # The explicit CLI probe disables every tool, hook and MCP server. Normal
-        # handoffs always require a clean tree, even if the agent is Claude.
-        state = checkout_state(link["checkout"],link["repository"],clean=not delivery_only)
+            raise ValueError("Local probes require a delivery check.")
+        state = checkout_state(link["checkout"],link["repository"],
+                               clean=not delivery_only or link["agent"] == "codex")
         if state != (link["branch"],link["sha"]):
             raise ValueError("The checkout moved since this build. Check the current commit.")
         run_agent(link, prompt(first), delivery_only=delivery_only)
         status, message = "sent", "Agent command completed. Verify the local changes and tests."
         if link["agent"] == "claude":
             message = "Claude Code confirmed the selected session."
+        elif link["agent"] == "codex" and delivery_only:
+            message = "Codex acknowledged the brief in the selected thread."
     except ValueError as exc:
         status, message = "blocked", str(exc)
     except (OSError, subprocess.SubprocessError):

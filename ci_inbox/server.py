@@ -89,7 +89,7 @@ def queue_job(db, delivery, body, now, *, job_log=None):
     return (202, "Queued") if added else (200, "Duplicate ignored")
 
 
-def import_jobs(db, name, run, *, following=False):
+def import_jobs(db, name, run, *, following=False, log_reader=None):
     """Queue failed jobs and matching retries from an observed public run."""
     if not isinstance(run, str) or not re.fullmatch(r"[0-9]{1,20}", run):
         raise ValueError("Invalid workflow run.")
@@ -133,7 +133,10 @@ def import_jobs(db, name, run, *, following=False):
         job_log = None
         if log_budget and job["conclusion"] in ("failure","timed_out"):
             log_budget -= 1
-            job_log = monitor.public_job_log(name, job["id"])
+            if log_reader is None:
+                job_log = monitor.public_job_log(name, job["id"])
+            else:
+                job_log = monitor.sanitize_job_log(log_reader(name, job["id"]))
             check_active()
         job["workflow_name"] = job.get("workflow_name") or workflow
         job["head_branch"] = job.get("head_branch") or branch

@@ -261,4 +261,39 @@ class Commands(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--resume")+1], SESSION)
         self.assertEqual(run.call_args.kwargs["input"], "brief")
         with self.assertRaises(ValueError):
-            handoffs.run_agent(dict(link,agent="codex"), "brief", delivery_only=True)
+            handoffs.run_agent(dict(link,agent="cursor"), "brief", delivery_only=True)
+
+    @patch("ci_inbox.handoffs.executable_for",return_value="/fixtures/codex")
+    @patch("ci_inbox.handoffs.subprocess.run")
+    def test_codex_probe_requires_session_and_brief_receipt(self, run, which):
+        link = dict(agent="codex",session=SESSION,checkout="/tmp/fixture")
+        data = [{"type":"thread.started","thread_id":SESSION},
+                {"type":"item.completed","item":{"type":"agent_message","text":"CI_BRIEF_RECEIVED job-123"}},
+                {"type":"turn.completed"}]
+        output = "\n".join(map(json.dumps,data))
+        run.return_value.stdout = output
+        handoffs.run_agent(link,"brief\njob-123",delivery_only=True)
+        cmd, = run.call_args.args
+        self.assertIn("read-only",cmd)
+        self.assertIn("--ignore-user-config",cmd)
+        self.assertNotIn("workspace-write",cmd)
+        self.assertEqual(cmd[-3:],["resume",SESSION,"-"])
+        for bad in (output.replace(SESSION,"other"),output.replace("job-123","job-124"),
+                    output.splitlines()[0],output.replace("turn.completed","turn.failed")):
+            with self.assertRaises(subprocess.SubprocessError):
+                handoffs.verify_codex_probe(bad,SESSION,"brief\njob-123")
+
+    def test_codex_probe_accepts_linked_reply_only_for_exact_job(self):
+        job = "https://github.com/acme/checkout/actions/runs/27/job/321"
+        output = "\n".join(map(json.dumps, [
+            {"type":"thread.started","thread_id":SESSION},
+            {"type":"turn.started"},
+            {"type":"item.completed","item":{"type":"agent_message","text":f"Read only. See [CI check]({job})."}},
+            {"type":"turn.completed"},
+        ]))
+        handoffs.verify_codex_probe(output,SESSION,"brief\n"+job)
+        for bad in (output.replace(job,job+"0"), output.replace(SESSION,"wrong"),
+                    output.replace("agent_message","command_execution"),output+"\n"+output,
+                    output.replace("turn.completed","turn.failed"),output.replace(job,"unrelated")):
+            with self.assertRaises(subprocess.SubprocessError):
+                handoffs.verify_codex_probe(bad,SESSION,"brief\n"+job)

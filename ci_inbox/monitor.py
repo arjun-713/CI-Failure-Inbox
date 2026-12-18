@@ -99,13 +99,22 @@ def public_job_log(name, job_id):
             if response.headers.get_content_type() not in ("text/plain", "application/octet-stream"):
                 return None
             raw = response.read(1048577)
+        return sanitize_job_log(raw)
+    except (OSError, ValueError, HTTPException):
+        return None
+
+
+def sanitize_job_log(raw):
+    """Apply the same limits and redaction to public and operator-supplied logs."""
+    try:
         if len(raw) > 1048576 or not raw.strip() or b"\x00" in raw or b"PRIVATE KEY-----" in raw:
             return None
         log = raw.decode("utf-8-sig")
         log = re.sub(r"\x1b\[[0-9;]*m", "", log)
+        log = re.sub(r"(?m)^\d{4}-\d{2}-\d{2}T[\d:.]+Z ", "", log)
         log = re.sub(r"(?i)\b(?:sk-|gh[opusr]_|github_pat_|bearer +)[a-z0-9._-]{10,}", "[REDACTED]", log)
         return "\n".join(clean_fixture(line)[:400] for line in log.splitlines())
-    except (OSError, ValueError, HTTPException):
+    except UnicodeDecodeError:
         return None
 
 

@@ -79,6 +79,13 @@ def indexed_sessions(path, codex, opencode, cursor, claude):
     directory = str(path)
     columns = {r[1] for r in rows(codex, "PRAGMA table_info(threads)")}
     extra = " AND agent_role IS NULL" if "agent_role" in columns else ""
+    if "source" in columns:
+        # Some desktop subagents have no agent_role. Their source is a JSON
+        # object, while interactive threads use a plain string such as vscode.
+        extra += """ AND CASE WHEN json_valid(source)
+                     THEN json_type(source,'$.subagent') IS NULL ELSE 1 END"""
+    if "attached_thread_parent_id" in columns:
+        extra += " AND attached_thread_parent_id IS NULL"
     for sid, updated, branch, sha in rows(codex, f"""SELECT id,updated_at,git_branch,git_sha FROM threads
                 WHERE cwd=? AND archived=0 {extra} ORDER BY updated_at DESC LIMIT 40""", (directory,)):
         yield "codex", sid, updated, branch, sha, None
@@ -153,12 +160,13 @@ def discover(repo, home=None):
             visited.add(path)
             branch, sha = handoffs.checkout_state(path,repo)
             metadata = subprocess.check_output(
-                ["git","-C",str(path),"log","-1","--format=%ct%n%(trailers:key=Co-authored-by,valueonly)",sha],
+                ["git","-C",str(path),"log","-1","--format=%ct%n%P%n%(trailers:key=Co-authored-by,valueonly)",sha],
                 stderr=subprocess.DEVNULL,timeout=4).decode(errors="replace").splitlines()
-            if not metadata:
+            if len(metadata)<2:
                 continue
             stamp = int(metadata[0])
-            coauthors = {line.split()[0].lower() for line in metadata[1:] if line.strip()}
+            parents = metadata[1].split()
+            coauthors = {line.split()[0].lower() for line in metadata[2:] if line.strip()}
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             continue
         checkouts.append({"folder":path.name,"branch":branch,"commit":sha[:8]})
@@ -171,6 +179,9 @@ def discover(repo, home=None):
             confidence = "folder"
             if recorded_sha == sha:
                 confidence = "commit"
+            elif (agent == "codex" and recorded_branch == branch and parents == [recorded_sha]
+                  and abs(when-stamp) <= 300):
+                confidence = "parent"
             elif not recorded_sha:
                 nearby = abs(when-stamp) <= 1800
                 spans_commit = created is not None and created <= stamp <= when
@@ -179,13 +190,13 @@ def discover(repo, home=None):
                 elif nearby:
                     confidence = "recent"
             found[agent,sid,path] = Match(agent,sid,path,branch,sha,when,confidence)
-    order = {"commit":0,"coauthor":1,"recent":2,"folder":3}
+    order = {"commit":0,"coauthor":1,"parent":2,"recent":3,"folder":4}
     return checkouts, sorted(found.values(),key=lambda m:(order[m.confidence],-m.updated))[:40]
 
 
 def recommended(matches, agent=None):
     """Suggest a unique match. Attribution never authorizes a send."""
-    for signal in ("commit", "coauthor"):
+    for signal in ("commit", "coauthor", "parent"):
         candidates = [m for m in matches if m.confidence == signal and (agent is None or m.agent == agent)]
         if candidates:
             return candidates[0] if len(candidates) == 1 else None

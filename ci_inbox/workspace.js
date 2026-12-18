@@ -482,7 +482,8 @@ async function pairAgent(name) {
       "Found the checkout on " + checkouts[0].branch + ". No matching sessions appeared in the local indexes. Open the project in your coding tool and scan again." :
       "No checkout with this GitHub origin was found. Check the project folder or use manual pairing."));
   } else {
-    const signals = {commit:"Commit matches",coauthor:"Co-author and session dates match",recent:"Active near commit",folder:"Same checkout"};
+    const signals = {commit:"Commit matches",coauthor:"Co-author and session dates match",
+      parent:"Parent commit and activity match",recent:"Active near commit",folder:"Same checkout"};
     panel.append(text("Choose the session to receive failure briefs for this commit.", "hint"));
     const options = block("sessionList");
     const mode = select("handoffMode","Handoff",{"manual":"Ask before sending","auto":"Send automatically"},"manual");

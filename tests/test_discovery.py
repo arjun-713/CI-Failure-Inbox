@@ -100,6 +100,22 @@ class Discovery(unittest.TestCase):
                          (str(self.path),"claude",SID,0))
         self.assertFalse(self.db.execute("SELECT * FROM repair_requests").fetchall())
 
+    def test_recent_parent_commit_excludes_desktop_child_sessions(self):
+        parent = self.sha
+        self.commit()
+        stamp = int(self.git("log","-1","--format=%ct"))
+        index = self.index(".codex/state_5.sqlite",
+            "CREATE TABLE threads(id,cwd,updated_at,git_branch,git_sha,archived,agent_role,source,attached_thread_parent_id)",[
+            ("INSERT INTO threads VALUES(?,?,?,?,?,0,NULL,?,?)", (sid,str(self.path),stamp-31,"main",parent,source,attached))
+            for sid,source,attached in [(SID,"vscode",None),("2"+SID[1:],'{"subagent":{}}',None),
+                                        ("3"+SID[1:],"vscode",SID)]])
+        choices = [m for m in self.scan()["sessions"] if m["agent"]=="codex"]
+        self.assertEqual([(s["match"],s["recommended"]) for s in choices],[("parent",True)])
+        with closing(sqlite3.connect(index)) as db, db:
+            db.execute("UPDATE threads SET updated_at=?", (stamp-301,))
+        self.assertFalse(any(s["recommended"] for s in self.scan()["sessions"]))
+        self.assertFalse(handoffs.public_links(self.db))
+
     def test_coauthor_recommendation_requires_unique_session_and_explicit_pairing(self):
         self.assertFalse(self.scan()["sessions"][0]["recommended"])
         self.git("-c","user.name=Test","-c","user.email=fixture@example.org","-c","commit.gpgsign=false",
