@@ -221,12 +221,12 @@ def read_incident(db, case_id):
     }
 
 
-def run_worker(db, wait_seconds, model, once=False, path=None, *, single_pass=False):
+def run_worker(db, wait_seconds, model, once=False, path=None, *, single_pass=False, stopped=None):
     # One inference queue at a time. Visit each signed-in user's database fairly.
     databases = {}
     last_expiration = time.monotonic()
     try:
-        while True:
+        while stopped is None or not stopped.is_set():
             if path:
                 for target in workspaces.saved(path):
                     if target not in databases:
@@ -243,15 +243,18 @@ def run_worker(db, wait_seconds, model, once=False, path=None, *, single_pass=Fa
             if not busy:
                 if once:
                     return
-                time.sleep(0.5)
+                if stopped is None:
+                    time.sleep(0.5)
+                else:
+                    stopped.wait(0.5)
     finally:
         for current in databases.values():
             current.close()
 
 
-def main():
+def main(*, home=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default="inbox.sqlite")
+    parser.add_argument("--db", type=Path, default=None)
     commands = parser.add_subparsers(dest="command", required=True)
     from ci_inbox import handoffs
     pair = commands.add_parser("pair", help="Connect a trusted checkout and coding session")
@@ -278,23 +281,36 @@ def main():
     show = commands.add_parser("show", help="Print an incident and its timeline")
     show.add_argument("case_id")
     for command, description, port in [
+        ("start", "Run the local dashboard, repository monitor and diagnosis worker", 8765),
         ("serve", "Serve the local workspace and monitor public GitHub repositories", 8765),
         ("webhook", "Receive signed GitHub workflow_job events", 8766),
         ("demo", "Open a separate, synthetic inbox", 8765),
     ]:
         sub = commands.add_parser(command, help=description)
         sub.add_argument("--port", type=int, default=port)
-        if command == "demo":
+        if command in ("start", "demo"):
             add_model_options(sub)
     args = parser.parse_args()
     try:
+        if home is not None:
+            for key in ("db", "checkout", "log_file"):
+                value = getattr(args, key, None)
+                if value is not None:
+                    setattr(args, key, value.expanduser().resolve())
+            home.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chdir(home)
+        args.db = args.db or Path("inbox.sqlite")
         if args.command == "pair":
             return handoffs.pairing_command(args)
-        if args.command in ("serve", "demo", "webhook"):
+        if args.command in ("start", "serve", "demo", "webhook"):
             from ci_inbox.server import serve
             if not 1 <= args.port <= 65535:
                 parser.error("Use a port from 1 to 65535")
-            if args.command == "demo":
+            if args.command == "start":
+                if args.llama_model:
+                    os.environ.setdefault("INBOX_LOCAL_MODEL", args.llama_model)
+                serve(args.db, args.port, local=True, model=model_from_args(args, parser))
+            elif args.command == "demo":
                 from ci_inbox.demo import demo
                 demo(args.port, model_from_args(args, parser))
             else:

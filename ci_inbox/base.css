@@ -12,18 +12,18 @@
 }
 :root {
   color-scheme: dark;
-  --bg: #101113;
-  --rail: #151619;
-  --raised: #1b1c20;
-  --hover: #222329;
-  --border: #2b2d33;
-  --edge: #373940;
+  --bg: #101315;
+  --rail: #171b1e;
+  --raised: #1c2225;
+  --hover: #222a2e;
+  --border: #2c3336;
+  --edge: #40494d;
   --ink: #f1f2f6;
   --copy: #c8cad3;
   --muted: #9a9ea9;
-  --accent: #b2a4ff;
-  --active: #27253a;
-  --active-edge: #484163;
+  --accent: #ffad68;
+  --active: #372a21;
+  --active-edge: #644528;
   --red: #ff858b;
   --green: #5ad6a0;
   --gold: #f4bd61;
@@ -51,9 +51,9 @@
   --ink: #191a24;
   --copy: #404250;
   --muted: #636676;
-  --accent: #6043bc;
-  --active: #efebff;
-  --active-edge: #cfc4f3;
+  --accent: #a0410e;
+  --active: #ffeddf;
+  --active-edge: #e4b18d;
   --red: #bc3548;
   --green: #087459;
   --gold: #935800;
@@ -64,5 +64,5 @@
 }
 * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--edge) transparent; }
 [hidden] { display: none !important; }
-::selection { background: #7561d4; color: white; }
+::selection { background: #ac4818; color: white; }
 body, h1, h2, h3, p, dl, dd, ol, pre { margin: 0; }

@@ -11,7 +11,7 @@ requires-python = ">=3.10"
 dependencies = ["PyJWT[crypto]>=2.10.1,<3", "python-dotenv>=1,<2"]
 
 [project.scripts]
-ci-failure-inbox = "inbox:main"
+ci-failure-inbox = "ci_inbox.cli:main"
 
 [tool.setuptools]
 py-modules = ["inbox", "agents"]

@@ -28,6 +28,29 @@ RUN = {"id": 27, "name": "CI", "conclusion": "failure", "updated_at": STAMP,
 
 
 class Monitoring(unittest.TestCase):
+    def test_status_for_default_branch_is_separate_from_workflows(self):
+        monitor.update(self.db,NAME,"disconnect")
+        sha = "ab" * 20
+        push = dict(PUSH, payload={"ref":"refs/heads/main","head":sha})
+        check = {"context":"Deploy","state":"success","updated_at":STAMP}
+        responses = [INFO, [], [push], {"workflow_runs":[]}, {"sha":sha,"statuses":[check]}]
+        with patch.object(monitor, "github", side_effect=responses):
+            monitor.register(self.db, NAME, "all")
+        result = monitor.workspace(self.db, "")
+        self.assertEqual([row["kind"] for row in result["activity"]], ["push"])
+        repo, = result["repositories"]
+        self.assertEqual(repo["checkedCommit"], sha)
+        self.assertEqual(repo["checks"][0]["name"], "Deploy")
+        monitor.update(self.db,NAME,"scope","mine")
+        self.assertNotIn("checks",monitor.workspace(self.db,"someone-else")["repositories"][0])
+        monitor.update(self.db,NAME,"disconnect")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM commit_checks").fetchone()[0],0)
+
+    def test_unavailable_commit_status_does_not_block_push_monitoring(self):
+        row = monitor.push(PUSH["payload"], "alex", 1)
+        with patch.object(monitor,"github",side_effect=ValueError("Limited")):
+            self.assertIsNone(monitor.commit_checks(NAME,"fix",[row]))
+
     def setUp(self):
         self.db = connect(":memory:")
         self.addCleanup(self.db.close)

@@ -1,12 +1,12 @@
 "use strict";
 const pages = {
-  overview: ["Overview", "Follow failed builds through their first rerun."],
+  overview: ["Build dashboard", ""],
   repositories: ["Repositories", "Manage connections and choose whose activity appears in your feed."],
   activity: ["All activity", "Follow recent pushes, pull requests, and workflow runs.", "all"],
   pulls: ["Pull requests", "Check CI results for the latest commit and open related incidents.", "pull"],
   pushes: ["Pushes", "See who pushed code and which branches changed.", "push"],
   runs: ["Workflow runs", "Track GitHub Actions results and open related incidents.", "run"],
-  settings: ["Settings", "Manage your local session and workspace preferences."],
+  settings: ["Settings", "GitHub connection, local worker and display preferences."],
 };
 const scopes = {all: "Maintainer · all contributors", mine: "All my activity", pull: "My pull requests", push: "My pushes"};
 const page = location.pathname.slice(1);
@@ -142,6 +142,13 @@ async function repositoryPicker(slot, input) {
 }
 
 function profileButton(label) {
+  if (data.local) {
+    if (!data.githubConfigured) return anchor("/settings","more","Set up GitHub",icon("right"));
+    return button("Connect GitHub","link",()=>{
+      try { sessionStorage.setItem("github-connect","start"); } catch {}
+      location.assign("/login");
+    });
+  }
   return button(label, "user", () => {
     if ($("modal").open) $("modal").close();
     Clerk.openUserProfile();
@@ -165,8 +172,8 @@ function dialog(action, name = "") {
     input.spellcheck = false;
     const scope = select("scope", "Monitoring scope", scopeOptions(), "all");
     const picker = block("picker");
-    if (data.authenticated && data.handle) repositoryPicker(picker,input);
-    if (data.authenticated && !data.handle) picker.append(profileButton("Link GitHub in connected accounts"));
+    if (canManage() && data.handle) repositoryPicker(picker,input);
+    if (canManage() && !data.handle) picker.append(profileButton("Link GitHub in connected accounts"));
     $("fields").append(text("Enter a public GitHub repository. This connection only reads public activity."), picker,
       node("label", "", "Repository", input), node("label", "", "Monitoring scope", scope),
       text(data.handle ? "Personal views match @" + data.handle + "." : "Link GitHub to enable personal views. You can monitor public repositories now.", "hint"));
@@ -199,6 +206,30 @@ function empty(symbol, label, detail, ...actions) {
 }
 function onboarding() {
   if (data.sample) return empty("repo", "No sample repositories left", "Restart the server to restore example data.");
+  if (data.local) {
+    const input = node("input","");
+    input.placeholder = "owner/repository or GitHub URL";
+    input.setAttribute("aria-label","Public GitHub repository");
+    input.required = true;
+    input.maxLength = 180;
+    input.spellcheck = false;
+    const submit = node("button","btn primary",icon("plus"),"Add repository");
+    const error = text("","problem");
+    error.setAttribute("role","alert");
+    const form = node("form","firstRepo",input,submit);
+    form.onsubmit = async event=>{
+      event.preventDefault();
+      submit.disabled = input.disabled = true;
+      error.textContent = "Reading GitHub…";
+      try { await change({action:"connect",name:input.value.trim(),scope:"all"}); }
+      catch (err) { error.textContent = err.message; }
+      finally { submit.disabled = input.disabled = false; }
+    };
+    return node("section","firstSetup",icon("repo"),heading("Add your first repository"),
+      text("Follow GitHub Actions runs, pull requests and pushes from a public repository."),form,error,
+      block("buttons",data.handle ? button("Choose from @"+data.handle,"link",()=>dialog("connect"),"more") :
+        profileButton(),text("Optional for public repositories.","hint")));
+  }
   return empty("repo", "Monitor your first repository",
     "Connect a public GitHub repository to follow pull requests, code pushes, and workflow runs.",
     block("buttons", connectButton(), anchor("/login?sample=1", "btn", "Explore sample data")));
@@ -225,7 +256,7 @@ function activityRow(item, compact = false) {
   const children = [block("symbol " + kind, icon(kind)),
     block("grow", name, block("sub", repository, " · @", actor, branch ? " · " + branch : "")),
     statusTag(status), timeLabel(occurred)];
-  if (!compact && kind === "pull" && data.authenticated) {
+  if (!compact && kind === "pull" && canManage()) {
     const saved = data.reviews.find(record => record.repository === repository && String(record.number) === ref &&
       (!item.head || record.revision.split(".")[0] === item.head) && (!item.base || record.revision.split(".")[1] === item.base));
     if (item.head) {
@@ -275,41 +306,107 @@ function activityRow(item, compact = false) {
   }
   return block("row", ...children);
 }
+function canManage() {
+  return data.local || data.authenticated;
+}
+
+function runLink(run) {
+  const incident = data.incidents.find(i=>i.identity.repository===run.repository &&
+    String(i.identity.run)===run.ref);
+  return incident ? incidentURL(incident) :
+    "/runs?repo="+encodeURIComponent(run.repository)+"&q="+encodeURIComponent("#"+run.ref);
+}
+
+function runMark(status) {
+  const symbol = {success:"passed_on_rerun",failure:"repeated_failure",timed_out:"repeated_failure",error:"repeated_failure",pending:"waiting",
+    queued:"waiting",in_progress:"waiting",cancelled:"close",paused:"pause",sync_error:"needs_review"};
+  return icon(symbol[status] || "run");
+}
+
+function buildTable(repos,runs) {
+  const body = node("tbody","");
+  const table = node("table","builds",
+    node("thead","",node("tr","",...["Repository","Latest result","Run history","Last run",""].map(t=>node("th","",t)))),body);
+  table.setAttribute("aria-label","Builds by repository, newest result on the right");
+  for (const repo of repos) {
+    const history = runs.filter(r=>r.repository===repo.name);
+    const latest = history[0];
+    const path = "?repo="+encodeURIComponent(repo.name);
+    const result = repo.paused ? "paused" : repo.error ? "sync_error" : latest?.status;
+    const marks = block("marks");
+    for (const run of history.slice(0,12).reverse()) {
+      const mark = anchor(runLink(run),run.status,runMark(run.status));
+      mark.title = run.title+" #"+run.ref+" · "+pretty(run.status)+" · "+dateText(run.occurred,true);
+      mark.setAttribute("aria-label",mark.title);
+      marks.append(mark);
+    }
+    const [owner,name] = repo.name.split("/");
+    const main = anchor("/runs"+path,"projectLink",icon("repo"),
+      block("grow",node("b","",node("span","owner",owner+" / "),name),
+        block("sub",icon("branch"),repo.branch,repo.watching && !repo.paused ? " · Watching PRs" : "")));
+    const open = anchor("/repositories#"+encodeURIComponent(repo.name),"manage",icon("settings"));
+    open.setAttribute("aria-label","Manage "+repo.name);
+    open.title = "Manage "+repo.name;
+    const row = node("tr","",node("td","",main),
+      node("td","",result ? anchor(repo.paused || repo.error ? open.href : runLink(latest),
+          "result "+result,runMark(result),pretty(result)) : text("No runs","quiet")),
+      node("td","",latest ? marks : text(repo.scope==="all" ? "No workflow history" : "No matching runs","quiet")),
+      node("td","",latest ? timeLabel(latest.occurred) : text("—","quiet")),node("td","",open));
+    body.append(row);
+  }
+  return node("section","panel buildPanel",block("panelTitle",
+    heading("Repositories"), node("span","quantity",String(repos.length)),
+    anchor("/repositories","more","Manage",icon("right"))),table);
+}
+
 function overview() {
-  const {incidents, repositories, activity} = data;
-  const flagged = incidents.filter(review);
-  const stats = [
-    ["inbox", "Needs attention", flagged.length, "/inbox?status=attention"],
-    ["pull", "Open pull requests", activity.filter(a => a.kind === "pull" && a.status === "open").length, "/pulls?status=open"],
-    ["push", "Pushes", activity.filter(a => a.kind === "push").length, "/pushes"],
-    ["run", "Failed runs", activity.filter(a => a.kind === "run" && a.status === "failure").length, "/runs?status=failure"],
-  ];
+  const {repositories, activity, incidents, queued} = data;
+  const runs = activity.filter(a=>a.kind==="run");
   const content = [];
-  if (data.queued.length) content.push(anchor("/runs", "notice", icon("waiting"),
-    data.queued.length + " pending. The worker processes queued jobs.", icon("right")));
-  if (!repositories.length) content.push(onboarding());
-  else {
-    content.push(block("stats", ...stats.map(([symbol, label, count, href]) =>
-      anchor(href, "", block("stat", icon(symbol), label), node("strong", "", String(count))))));
-    const errors = repositories.filter(repo => repo.error && !repo.paused);
-    if (errors.length) content.push(anchor("/repositories", "notice", icon("needs_review"), "Sync issues on " + errors.length + " repositories. Check connections.", icon("right")));
-  }
-  if (repositories.length || incidents.length) {
-    const waiting = incidents.filter(i => i.status === "waiting");
-    if (waiting.length) content.push(panel("Waiting for a rerun", "/inbox?status=waiting", waiting.slice(0,4).map(incidentRow)));
-    const attention = flagged.slice(0,4).map(incidentRow);
-    if (!attention.length) attention.push(empty("passed_on_rerun", "No incidents need attention", "Signed workflow jobs and imported logs appear in the incident inbox."));
-    content.push(panel("Needs attention", "/inbox?status=attention", attention));
-  }
+  const attention = incidents.filter(review);
+  const waiting = incidents.filter(i=>i.status==="waiting");
+  const issues = repositories.filter(r=>!r.paused && (r.error || r.watch_error));
+  const lastSync = Math.max(0,...repositories.map(r=>r.synced));
+  $("description").textContent = !repositories.length ? "Monitor CI from this machine." :
+    data.sample ? "Sample activity" : (lastSync ? "Last synced "+age(lastSync).toLowerCase()+" · " : "")+
+    "Checks GitHub every 15 minutes";
+  if (issues.length) content.push(anchor("/repositories","notice",icon("needs_review"),"Check sync for "+issues.map(r=>r.name).join(", "),icon("right")));
+  if (queued.length) content.push(anchor("/runs","notice",icon("waiting"),queued.length+" queued for diagnosis",icon("right")));
   if (repositories.length) {
-    const recent = activity.slice(0,6).map(a => activityRow(a, true));
-    if (!recent.length) recent.push(empty("timeline", "No matching activity", "Check the scope of your connected repositories."));
-    content.push(panel("Recent activity", "/activity", recent));
-    content.push(text("GitHub counts reflect recent activity within your monitoring scopes.", "hint"));
+    content.push(buildTable(repositories,runs));
+    const recent = runs.slice(0,7).map(r=>activityRow(r));
+    const checks = repositories.flatMap(repo=>(repo.checks || []).map(check=>
+      external(githubURL(repo.name)+"/commit/"+repo.checkedCommit, "row checkRow",
+        block("symbol "+check.status,runMark(check.status)),
+        block("grow",node("b","",check.name,node("span","ref",repo.checkedCommit.slice(0,7))),
+          block("sub",repo.name+" · "+repo.branch)),statusTag(check.status),timeLabel(check.occurred))));
+    const feed = activity.filter(a=>a.kind!=="run").slice(0,6).map(a=>activityRow(a,true));
+    if (!recent.length) {
+      const noRuns = block("noRuns",icon("run"),heading("No workflow runs yet"),
+        text("GitHub Actions runs matching your filters will appear here."));
+      if (repositories.length===1 && !data.sample)
+        noRuns.append(external(githubURL(repositories[0].name)+"/actions","more","Open GitHub Actions"));
+      recent.push(noRuns);
+    }
+    if (!feed.length) feed.push(text("No matching pushes or pull requests.","noActivity"));
+    const right = block("sideFeed");
+    if (attention.length || waiting.length) right.append(panel("Open incidents","/inbox",
+      [...attention,...waiting].slice(0,3).map(incidentRow)));
+    right.append(panel("Pull requests & pushes","/activity",feed));
+    const left = block("sideFeed runFeed",panel("Recent runs","/runs",recent));
+    if (checks.length) left.append(node("section","panel",block("panelTitle",heading("Commit checks"),
+      anchor("/pushes","more","Pushes",icon("right"))),...checks));
+    content.push(block("buildColumns",left,right));
+  } else {
+    content.push(onboarding());
+    if (incidents.length) content.push(panel("Recent incidents","/inbox",incidents.slice(0,6).map(incidentRow)));
   }
   return content;
 }
 const agentNames = {codex:"Codex", claude:"Claude Code", opencode:"OpenCode", cursor:"Cursor CLI"};
+function preferredTool() {
+  try { return localStorage.getItem("inbox-tool") || "all"; } catch { return "all"; }
+}
 async function pairAgent(name) {
   const waiting = block("reviewWait",icon("search"),heading("Looking for local sessions"),text(name,"hint"));
   showReview("Connect agent",waiting);
@@ -361,10 +458,11 @@ async function pairAgent(name) {
     const available = sessions.filter(s=>tools[s.agent]);
     const preferred = available.find(s=>s.recommended);
     const agents = [...new Set(available.map(s=>s.agent))];
+    let filter;
     if (agents.length > 1) {
-      const filter = select("sessionAgent","Coding tool",Object.fromEntries([
+      filter = select("sessionAgent","Coding tool",Object.fromEntries([
         ["all","All tools"],...agents.map(key=>[key,agentNames[key]])
-      ]),"all");
+      ]),preferredTool());
       filter.onchange = ()=>{
         const all = filter.value === "all";
         selected = undefined;
@@ -395,6 +493,7 @@ async function pairAgent(name) {
         node("span","matchNote",input.disabled ? "CLI missing" : signals[session.match])));
     }
     panel.append(options);
+    if (filter) filter.onchange();
     if (available.length) {
       mode.onchange = ()=>{
         notice.textContent = mode.value==="manual" ? "Connecting sends nothing. You approve each handoff in the incident." :
@@ -432,7 +531,7 @@ function manualPairing(name) {
   function update() {
     const quote = value => "'" + value.replaceAll("'","'\\''") + "'";
     const auto = mode.value === "auto";
-    command.textContent = ".venv/bin/python inbox.py pair --workspace " + data.pairing.workspace +
+    command.textContent = (data.local ? "ci-failure-inbox" : ".venv/bin/python inbox.py") + " pair --workspace " + data.pairing.workspace +
       " --repo " + quote(name) + " --agent " + agent.value + " --checkout " +
       quote(checkout.value.trim() || checkout.placeholder) + " --session " +
       quote(session.value.trim() || "SESSION_ID") + (auto ? " --auto" : "");
@@ -490,8 +589,9 @@ function repositories() {
     const card = node("section", "panel repo", block("repoTitle", icon("repo"), sample ? heading(name) :
       external(githubURL(name), "repoName", heading(name)), statusTag(paused ? "paused" : error ? "sync_error" : sample ? "sample" : "active")),
       block("sub", icon("branch"), branch, sample ? " · Example data" : " · Synced " + age(synced)), tabs);
+    card.id = name;
     if (error && !paused) card.append(text(error,"problem"));
-    if (!sample && data.authenticated) {
+    if (!sample && canManage()) {
       const enabled = !!repo.watching;
       const watch = button(enabled ? "Stop watching" : "Watch PR failures", enabled ? "pause" : "inbox",
         e => change({action:enabled ? "unwatch" : "watch",name},e.currentTarget),enabled ? "btn" : "btn primary");
@@ -558,6 +658,28 @@ function settings() {
   function setting(label, help, action) {
     return block("setting", block("grow", heading(label), text(help)), action);
   }
+  if (data.local) {
+    const preference = select("preferredTool","Preferred coding tool",{all:"All tools",...agentNames},preferredTool());
+    preference.onchange = ()=>{
+      try { localStorage.setItem("inbox-tool",preference.value); notify("Coding tool preference saved"); }
+      catch { notify("Browser storage is unavailable."); }
+    };
+    const github = data.handle ? setting("GitHub · @"+data.handle,
+      "Disconnecting removes the local account filter. Public repositories stay connected.",
+      button("Disconnect", "logout", async()=>{
+        if (!confirm("Remove the local GitHub connection and reset personal filters to all contributors?")) return;
+        try { await api("/api/github/unlink",{}); location.reload(); }
+        catch (err) { notify(err.message); }
+      },"btn")) : data.githubConfigured ? setting("GitHub",
+      "Connect through Clerk to browse your repositories and filter by your own activity.",profileButton()) :
+      setting("GitHub setup","Add CLERK_PUBLISHABLE_KEY and CLERK_SECRET_KEY to .env.local in the data directory and restart. Public URLs work without keys.",
+        anchor("/repositories","btn","Repositories"));
+    return [block("panel",github,
+      setting("Diagnosis worker",data.worker ? "Running locally · "+data.model : "Stopped. Restart the local service.",anchor("/inbox","btn","Incidents")),
+      setting("Preferred coding tool","Filter discovered sessions on this browser. Pair an agent in Repositories or copy the repair prompt from an incident.",preference),
+      setting("Appearance","Saved in this browser.",button($("theme").title,null,toggleTheme))),
+      text("This server listens on "+location.host+". Anyone with access to this local service can manage its workspace.","hint")];
+  }
   return [block("panel",
     data.authenticated ? setting(data.handle ? "GitHub · @" + data.handle : "Connect GitHub",
       data.handle ? "Your GitHub account supplies your repository list and personal filters." :
@@ -577,7 +699,7 @@ function settings() {
 }
 function render() {
   const content = kind ? activity() : {overview, repositories, settings}[page]();
-  if (page === "pulls" && data.authenticated && data.reviews.length) {
+  if (page === "pulls" && canManage() && data.reviews.length) {
     content.push(reviewHistory());
   }
   $("results").replaceChildren(...content);
@@ -603,10 +725,20 @@ async function load(manual = false, force = false) {
     $("logout").setAttribute("aria-label", $("logout").title);
     $("avatar").textContent = data.handle.slice(0,2).toUpperCase();
     $("mode").textContent = data.sample ? "Sample workspace" : "Local workspace";
+    if (data.local) {
+      $("logout").hidden = true;
+      $("avatar").replaceChildren(icon(data.handle ? "user" : "terminal"));
+      $("user").textContent = data.handle ? "@"+data.handle : "Local instance";
+      $("signInType").textContent = location.host;
+      $("runtime").hidden = false;
+      $("runtime").classList.toggle("offline",!data.worker);
+      $("runtime").textContent = data.worker ? data.model : "Worker stopped";
+      $("runtime").title = data.worker ? "Diagnosis worker running" : "Restart the service";
+    }
     $("count").textContent = data.incidents.filter(review).length || "";
     if (page !== "settings" && data.repositories.length) $("action").replaceChildren(connectButton());
     else $("action").replaceChildren();
-    if (page === "pulls" && data.authenticated && data.repositories.length) {
+    if (page === "pulls" && canManage() && data.repositories.length) {
       $("action").replaceChildren(button("Analyze past PRs", "cpu", () => openReview(), "btn primary"));
     }
     if (kind) {
@@ -618,6 +750,10 @@ async function load(manual = false, force = false) {
     }
     render();
     last = snapshot;
+    if (first && page==="repositories" && location.hash) {
+      const match = data.repositories.find(r=>"#"+encodeURIComponent(r.name)===location.hash);
+      if (match) $(match.name)?.scrollIntoView({block:"nearest"});
+    }
     if (first && !data.sample && query.has("connect")) {
       history.replaceState(null, "", location.pathname);
       dialog("connect");

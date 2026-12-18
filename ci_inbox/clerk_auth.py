@@ -16,12 +16,14 @@ class Unavailable(Exception):
     pass
 
 
-def configured():
+def configured(*, optional=False):
     from dotenv import load_dotenv
     load_dotenv(".env.local")
     load_dotenv(".env")
     pk = os.getenv("CLERK_PUBLISHABLE_KEY")
     secret = os.getenv("CLERK_SECRET_KEY")
+    if optional and not (pk and secret):
+        return None
     if not pk or not secret:
         raise ValueError("Configure the Clerk development keys before serving, or use inbox.py demo.")
     return ClerkAuth(pk, secret)
@@ -84,7 +86,7 @@ class ClerkAuth:
                 return account["username"]
         return ""
 
-    def verify(self, headers, origin):
+    def verify(self, headers, origin, *, fresh=False):
         import jwt
 
         auth = headers.get("Authorization", "")
@@ -107,7 +109,7 @@ class ClerkAuth:
                 or not re.fullmatch(r"user_[A-Za-z0-9]+", subject)
                 or not isinstance(claims["sid"], str) or not claims["sid"].startswith("sess_")):
             return None
-        handle = self.github_account(subject, int(time.time() / 60))
+        handle = self.github_account(subject, time.monotonic_ns() if fresh else int(time.time() / 60))
         if handle is None:
             return None
         return Session(handle, False, claims["exp"], subject)

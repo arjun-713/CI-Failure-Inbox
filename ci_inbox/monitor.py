@@ -15,6 +15,12 @@ from ci_inbox import handoffs, workspaces
 
 
 SCHEMA = handoffs.SCHEMA + """
+CREATE TABLE IF NOT EXISTS github_connection (
+    id INTEGER PRIMARY KEY CHECK(id=1), handle TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS commit_checks (
+    repository TEXT PRIMARY KEY COLLATE NOCASE, sha TEXT NOT NULL, checks TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS repositories (
     name TEXT PRIMARY KEY COLLATE NOCASE, branch TEXT NOT NULL,
     scope TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0,
@@ -192,6 +198,38 @@ def save_rows(db, name, rows):
                            (ref, name, stamp))
 
 
+def commit_checks(name, branch, rows):
+    """Show status providers on the latest observed push when Actions has no runs."""
+    if any(row[0] == "run" for row in rows):
+        return None
+    recent = max((row for row in rows if row[0] == "push" and row[4] == branch),
+                 key=lambda row:row[6], default=None)
+    if not recent:
+        return None
+    sha = recent[1].split(":")[0]
+    if not handoffs.SHA.fullmatch(sha):
+        return None
+    try:
+        response = github(f"{name}/commits/{sha}/status")
+        if response["sha"] != sha:
+            return None
+        checks = [dict(name=item["context"][:100], status=item["state"], occurred=epoch(item["updated_at"]))
+                  for item in response["statuses"][:10] if item["state"] in ("success","failure","pending","error")]
+        if checks:
+            return sha, checks
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        # An optional status provider cannot prevent core monitoring.
+        return None
+
+
+def save_snapshot(db, name, rows, checks):
+    save_rows(db, name, rows)
+    db.execute("DELETE FROM commit_checks WHERE repository=?", (name,))
+    if checks:
+        sha, items = checks
+        db.execute("INSERT INTO commit_checks VALUES(?,?,?)", (name, sha, json.dumps(items)))
+
+
 def register(db, name, scope):
     name = repository_name(name)
     if scope not in SCOPES:
@@ -203,6 +241,7 @@ def register(db, name, scope):
     if info.get("private", True):
         raise ValueError("Only public GitHub repositories are supported.")
     rows = snapshot(name)
+    checks = commit_checks(name, info["default_branch"], rows)
     now = time.time()
     with db:
         added = db.execute("""
@@ -210,7 +249,7 @@ def register(db, name, scope):
         """, (name, info["default_branch"], scope, now, now))
         if not added.rowcount:
             raise ValueError("This repository is already connected.")
-        save_rows(db, name, rows)
+        save_snapshot(db, name, rows, checks)
     return name
 
 
@@ -222,6 +261,7 @@ def update(db, name, action, scope=None):
         if not repo:
             raise ValueError("Repository no longer connected.")
         if action == "disconnect":
+            db.execute("DELETE FROM commit_checks WHERE repository=?", (name,))
             db.execute("DELETE FROM coding_sessions WHERE repository=?", (name,))
             db.execute("DELETE FROM session_starts WHERE repository=?", (name,))
             db.execute("DELETE FROM ci_follow WHERE repository=?", (name,))
@@ -259,6 +299,7 @@ def sync(db, name, automatic=False):
         db.execute("UPDATE repositories SET checked=? WHERE name=?", (now, name))
     try:
         rows = snapshot(repo["name"])
+        checks = commit_checks(repo["name"], repo["branch"], rows)
     except (ValueError, KeyError, TypeError, AttributeError) as error:
         message = str(error) if isinstance(error, ValueError) else "Unexpected response from GitHub."
         with db:
@@ -270,12 +311,12 @@ def sync(db, name, automatic=False):
             WHERE name=? AND paused=0 AND revision=? AND checked=?
         """, (time.time(), name, repo["revision"], now))
         if result.rowcount:
-            save_rows(db, repo["name"], rows)
+            save_snapshot(db, repo["name"], rows, checks)
 
 
-def poll(path, stopped, follow=None):
+def poll(path, stopped, follow=None, *, local=False):
     while not stopped.wait(15):
-        for target in (path, *workspaces.saved(path)):
+        for target in ((path,) if local else (path, *workspaces.saved(path))):
             if stopped.is_set():
                 return
             try:
@@ -345,6 +386,13 @@ def workspace(db, handle):
         ORDER BY occurred DESC LIMIT 1000
     """, (handle,))
     activity = [dict(row) for row in rows]
+    visible = {(row["repository"], row["ref"]) for row in activity if row["kind"] == "push"}
+    checks = {row["repository"]:row for row in db.execute("SELECT * FROM commit_checks")}
+    for repo in repos:
+        check = checks.get(repo["name"])
+        if check and (repo["name"], check["sha"]+":"+repo["branch"]) in visible:
+            repo["checks"] = json.loads(check["checks"])
+            repo["checkedCommit"] = check["sha"]
     for row in activity:
         if row["kind"] == "pull":
             row["runs"] = commit_runs(db, row["repository"], row["head"])

@@ -12,14 +12,14 @@
 <aside id="rail">
   <div data-brand></div>
   <nav aria-label="Workspace">
-    <a href="/overview" data-symbol="overview">Overview</a>
-    <a href="/inbox" data-symbol="inbox">Incidents<span id="count"></span></a>
+    <a href="/overview" data-symbol="overview">Build dashboard</a>
     <a href="/repositories" data-symbol="repo">Repositories</a>
+    <a href="/runs" data-symbol="run">Workflow runs</a>
+    <a href="/inbox" data-symbol="inbox">Incidents<span id="count"></span></a>
     <h2>GitHub activity</h2>
     <a href="/activity" data-symbol="timeline">All activity</a>
     <a href="/pulls" data-symbol="pull">Pull requests</a>
     <a href="/pushes" data-symbol="push">Pushes</a>
-    <a href="/runs" data-symbol="run">Workflow runs</a>
   </nav>
   <div class="bottom">
     <a href="/settings" data-symbol="settings">Settings</a>
@@ -32,6 +32,7 @@
   <button id="menu" title="Menu" aria-label="Menu" data-symbol="menu" aria-expanded="false" aria-controls="rail"></button>
   <span id="mode"></span><span id="crumb" data-symbol="arrow"></span>
   <div class="tools">
+    <a id="runtime" href="/settings" hidden></a>
     <button id="refresh" title="Refresh workspace" aria-label="Refresh workspace" data-symbol="refresh"></button>
     <button id="theme"></button>
   </div>

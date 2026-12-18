@@ -15,7 +15,7 @@ if [ -z "${PYTHON:-}" ] && ! python3 -c 'import sys; sys.exit(sys.version_info <
         fi
     done
 fi
-command=${1:-demo}
+command=${1:-start}
 if [ "$#" -gt 0 ]; then shift; fi
 case "$command" in
     start|demo|worker|evaluate) ;;
@@ -67,12 +67,7 @@ if [ "$profile" != custom ]; then file=".models/$model.gguf"; fi
 mkdir -p .models
 work=$(mktemp -d .models/run.XXXXXX)
 server_pid=''
-worker_pid=''
 cleanup() {
-    if [ -n "$worker_pid" ]; then
-        kill "$worker_pid" 2>/dev/null || true
-        wait "$worker_pid" 2>/dev/null || true
-    fi
     if [ -n "$server_pid" ]; then
         kill "$server_pid" 2>/dev/null || true
         wait "$server_pid" 2>/dev/null || true
@@ -119,9 +114,9 @@ while :; do
     if curl -fs --max-time 2 http://127.0.0.1:9931/health >/dev/null; then break; fi
 done
 if [ "$command" = start ]; then
-    "$python_bin" inbox.py --db "${INBOX_DB:-inbox.sqlite}" worker --llama-model "$model" &
-    worker_pid=$!
-    "$python_bin" inbox.py --db "${INBOX_DB:-inbox.sqlite}" serve "$@"
+    home=${CI_INBOX_HOME:-"$HOME/.ci-failure-inbox"}
+    mkdir -p -m 700 "$home"
+    "$python_bin" inbox.py --db "${INBOX_DB:-$home/inbox.sqlite}" start --llama-model "$model" "$@"
 elif [ "$command" = evaluate ]; then
     "$python_bin" evaluate.py --llama-model "$model" "$@"
 else

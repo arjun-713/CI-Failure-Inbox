@@ -400,7 +400,8 @@ async function select(id, focus = false, redrawList = true) {
     current = null;
     $("trail").replaceChildren();
     $("detail").replaceChildren(node("div", "empty", icon("inbox"),
-      id ? "Loading timeline…" : items.length ? "No matching incidents" : "The inbox is empty"));
+      id ? "Loading timeline…" : items.length ? "No matching incidents" :
+        anchor("/runs", "return-home", "Track a failed workflow run", icon("right"))));
     if (!id) document.body.classList.remove("open");
     main.scrollTop = 0;
   }

@@ -12,7 +12,7 @@ button:disabled{cursor:default;opacity:.5}
 .skip:focus{top:0}
 aside{background:var(--rail);width:225px;position:fixed;inset:0 auto 0 0;border-right:1px solid var(--border);padding:0 14px;display:flex;flex-direction:column;overflow:auto;z-index:3}
 .brand-link{font-size:17px;font-weight:650;letter-spacing:-.6px;height:66px;padding:0 9px;gap:10px}
-.brand-link svg{width:29px;height:29px;background:#644cec;color:white;border-radius:8px;padding:4px;stroke-width:2}
+.brand-link svg{width:29px;height:29px;background:#ffa361;color:#23180e;border-radius:7px;padding:4px;stroke-width:2}
 nav{margin-top:22px}
 aside a:not(.brand-link){height:39px;gap:12px;padding:0 12px;border-radius:7px;color:var(--copy);font-weight:480;margin-bottom:3px}
 aside a[aria-current=page]{background:var(--active);color:var(--accent)}
@@ -229,4 +229,101 @@ dialog .buttons{margin-top:24px;justify-content:flex-end}
 @media(max-width:800px){
   .comparison{grid-template-columns:minmax(0,1fr);gap:14px}
   .comparison .report{padding:14px}
+}
+
+/* Build dashboard */
+#runtime{gap:8px;font:12px var(--mono);padding-right:12px;max-width:32vw;overflow:hidden;white-space:nowrap}
+#runtime::before{content:"";border-radius:50%;background:var(--green);width:7px;height:7px;flex:none}
+#runtime.offline::before{background:var(--red)}
+#runtime:hover,.manage:hover{color:var(--ink)}
+#rail{background:color-mix(in srgb,var(--rail) 50%,var(--bg))}
+#avatar{border-radius:7px}
+header{height:56px}
+nav{margin-top:13px}
+main{max-width:1460px;padding:36px clamp(24px,3.25vw,52px) 68px}
+h1{font-size:28px;letter-spacing:-.035em}
+.heading{margin-bottom:24px}
+#description{font-size:13px}
+.buildPanel .panelTitle{justify-content:flex-start;gap:10px}
+.buildPanel .more{margin-left:auto}
+.quantity{color:var(--muted);font:13px var(--mono)}
+.builds{width:100%;table-layout:fixed;border-collapse:collapse}
+.builds th,.builds td{text-align:left;border-top:1px solid var(--border);padding:14px 10px}
+.builds th{color:var(--muted);background:var(--bg);font-weight:500;font-size:12px;padding-block:8px}
+.builds :is(td,th):first-child{width:32%;padding-left:22px}
+.builds :is(td,th):nth-child(2){width:17%}
+.builds :is(td,th):nth-child(4){width:110px}
+.builds :is(td,th):last-child{width:55px;padding-right:20px}
+.builds tbody tr:hover{background:var(--hover)}
+.builds .sub,.result,.marks{display:flex;align-items:center}
+.builds .sub{font:12px var(--mono);margin-top:4px;overflow-wrap:anywhere}
+.builds .sub svg{width:13px;height:13px}
+.projectLink{gap:12px;overflow-wrap:anywhere}
+.projectLink>svg,.owner,.manage,.quiet{color:var(--muted)}
+.projectLink:hover b,.builds .result:hover{text-decoration:underline;text-underline-offset:3px}
+.result,.quiet{font-size:13px}
+.result{font-weight:550;gap:7px}
+.result svg{width:16px}
+.marks{gap:3px;overflow:auto;padding:3px}
+.marks a{justify-content:center;flex:none;width:21px;height:26px;border-radius:4px;background:color-mix(in srgb,currentColor 12%,transparent)}
+.marks a:hover,.marks a:focus-visible{outline:1px solid currentColor;outline-offset:0}
+.marks svg{width:14px;height:14px;stroke-width:2}
+.manage{justify-content:center;min-height:28px}
+.buildColumns{display:grid;grid-template-columns:minmax(0,1.23fr) minmax(0,1fr);align-items:start;gap:20px}
+.sideFeed{display:grid;gap:20px;min-width:0}
+.buildColumns .row{gap:11px;padding:14px 18px}
+.buildColumns .row b{font-size:13px;display:-webkit-box;overflow:hidden;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.buildColumns .row time{min-width:0;white-space:nowrap}
+.buildColumns .row .sub{margin-top:3px}
+.buildColumns .symbol{background:none;border:0;width:22px;align-self:flex-start;margin-top:1px;height:18px}
+.buildColumns .more{font-size:12px}
+.buildColumns .panelTitle{padding-inline:18px}
+.buildColumns .row .out{padding:3px}
+.buildColumns .tag{background:none;padding:0}
+.sideFeed:not(.runFeed) .row .tag{display:none}
+.checkRow .error{color:var(--red)}
+.checkRow .pending{color:var(--gold)}
+.checkRow>svg{width:14px;color:var(--muted)}
+.noRuns,.noActivity{border-top:1px solid var(--border);padding:32px 22px}
+.noRuns{display:grid;justify-items:start;gap:9px}
+.noRuns>svg{color:var(--muted);width:24px;height:24px}
+.noRuns p{font-size:13px;max-width:46ch}
+.noRuns a{margin-top:8px}
+.firstSetup{border-top:1px solid var(--edge);padding:42px 0;max-width:780px}
+.firstSetup>svg{width:32px;height:32px;margin-bottom:16px;color:var(--accent)}
+.firstSetup h2{font-size:22px;margin-bottom:6px}
+.firstRepo{display:flex;gap:10px;margin-block:22px 15px}
+.firstRepo input{flex:1;min-width:0;background:var(--rail);border:1px solid var(--edge);border-radius:8px;padding:0 14px;height:42px}
+.firstRepo button{height:42px}
+.firstSetup .problem:not(:empty){margin-bottom:15px}
+.firstSetup .hint{font-size:13px}
+@media(max-width:1210px){
+  .buildColumns{grid-template-columns:minmax(0,1fr)}
+  .builds :is(td,th):first-child{width:35%}
+  .builds :is(td,th):nth-child(2){width:20%}
+}
+@media(max-width:950px){
+  .builds :is(td,th):nth-child(3){display:none}
+  .builds :is(td,th):first-child{width:42%}
+  .builds :is(td,th):nth-child(2){width:auto}
+}
+@media(max-width:800px){
+  main{padding:26px 18px 60px}
+  #runtime{display:none}
+}
+@media(max-width:620px){
+  .firstRepo{flex-direction:column}
+  .firstRepo input{flex:none;font-size:16px}
+  .builds :is(td,th):nth-child(4),.projectLink>svg{display:none}
+  .builds :is(td,th):first-child{width:48%;padding-left:14px}
+  .builds :is(td,th):last-child{width:42px;padding-right:12px}
+  .builds td,.builds th{padding-inline:5px}
+  .projectLink{font-size:13px}
+  .owner{display:block;font-size:12px}
+  .buildColumns .row{padding:14px;flex-wrap:wrap}
+  .buildColumns .row .grow{flex:1 1 54%}
+  .buildColumns .row .more{margin-left:auto}
+  .buildColumns .row .out{display:flex}
+  .buildColumns .row .tag{font-size:11px}
+  .heading{gap:8px;flex-wrap:wrap}
 }

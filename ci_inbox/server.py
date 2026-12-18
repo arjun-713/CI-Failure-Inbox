@@ -15,8 +15,8 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from agents import clean_fixture
 from ci_inbox import clerk_auth, discovery, handoffs, monitor, reviews, workspaces
-from ci_inbox.auth import DemoSessions
-from inbox import connect, read_incident, submit
+from ci_inbox.auth import DemoSessions, Session
+from inbox import connect, read_incident, run_worker, submit
 
 
 def field(obj, name):
@@ -222,7 +222,20 @@ class Handler(BaseHTTPRequestHandler):
     def clerk(self):
         return getattr(self.server, "clerk", None)
 
+    @property
+    def local(self):
+        return getattr(self.server, "local", False)
+
+    def workspace_id(self, session):
+        if self.local:
+            return "local"
+        return workspaces.personal(self.server.path, self.clerk.issuer, session.subject).stem
+
     def session(self):
+        if self.local:
+            with closing(sqlite3.connect(self.server.path, timeout=5)) as db:
+                row = db.execute("SELECT handle FROM github_connection WHERE id=1").fetchone()
+            return Session(row[0] if row else "", False, float("inf"))
         if self.clerk and self.headers.get("Authorization"):
             return self.clerk.verify(self.headers, "http://" + self.headers["Host"])
         session = self.server.sessions.resolve(self.headers)
@@ -231,6 +244,8 @@ class Handler(BaseHTTPRequestHandler):
         return session
 
     def html(self, content, use_clerk):
+        if self.local:
+            content = content.replace(b'<body', b'<body data-local', 1)
         if self.clerk and use_clerk:
             content = content.replace(b'<script src="/shared.js"', self.clerk.scripts + b'<script src="/shared.js"')
             content = content.replace(b'<body', b'<body data-clerk', 1)
@@ -254,7 +269,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         policy = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'"
-        if self.clerk and mime == "text/html":
+        if self.clerk and mime == "text/html" and b"data-clerk" in content:
             policy += self.clerk.policy
         self.send_header("Content-Security-Policy", policy)
         self.end_headers()
@@ -290,6 +305,11 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/" and "incident" in parse_qs(url.query):
             return self.redirect("/inbox?" + url.query)
+        if self.local and url.path == "/":
+            return self.redirect("/overview")
+        if self.local and url.path in ("/login","/signup") and (
+                not self.clerk or "sample" in parse_qs(url.query) or "next" in parse_qs(url.query)):
+            return self.redirect("/overview")
         if url.path in ASSETS:
             asset, mime = ASSETS[url.path]
             if self.clerk and asset == "login.html" and not (url.path == "/login" and "sample" in parse_qs(url.query)):
@@ -306,14 +326,15 @@ class Handler(BaseHTTPRequestHandler):
             if not self.clerk and not session:
                 return self.redirect("/login?next=" + quote(self.path, safe="/"))
             asset = "index.html" if url.path == "/inbox" else "workspace.html"
-            # Only the empty shell is public. Data requests require a fresh signed token.
-            return self.html(files("ci_inbox").joinpath(asset).read_bytes(), not session or not session.sample)
+            # The local dashboard never loads third-party identity scripts.
+            return self.html(files("ci_inbox").joinpath(asset).read_bytes(),
+                             not self.local and (not session or not session.sample))
         if url.path == "/api/session":
             return self.respond(200, {"handle": session.handle, "sample": session.sample,
                                       "authenticated": bool(session.subject)} if session else {})
         if not session:
             return self.respond(401, {"error": "Please sign in again."})
-        if url.path == "/api/github/repositories" and session.subject:
+        if url.path == "/api/github/repositories" and (session.subject or (self.local and session.handle)):
             try:
                 return self.respond(200, {"names": monitor.public_repositories(session.handle)})
             except (ValueError, KeyError, AttributeError, TypeError):
@@ -324,11 +345,15 @@ class Handler(BaseHTTPRequestHandler):
                 if url.path == "/api/workspace":
                     db.execute("BEGIN")
                     result = monitor.workspace(db, session.handle)
-                    result["reviews"] = reviews.history(db) if session.subject else []
-                    result["providers"] = reviews.providers() if session.subject else {}
-                    if session.subject:
+                    can_manage = self.local or bool(session.subject)
+                    result["reviews"] = reviews.history(db) if can_manage else []
+                    result["providers"] = reviews.providers() if can_manage else {}
+                    if self.local:
+                        result.update(local=True, githubConfigured=bool(self.clerk),
+                                      worker=self.server.worker.is_alive(), model=self.server.model)
+                    if can_manage:
                         result["pairing"] = {
-                            "workspace": workspaces.personal(self.server.path, self.clerk.issuer, session.subject).stem,
+                            "workspace": self.workspace_id(session),
                             "links": handoffs.public_links(db),
                         }
                     result["queued"] = [json.loads(row[0]) for row in db.execute("""
@@ -344,7 +369,7 @@ class Handler(BaseHTTPRequestHandler):
                     case = parse_qs(url.query).get("id", [""])[0]
                     result = read_incident(db, case)
                     if result:
-                        result["repair"] = handoffs.describe(db, result, bool(session.subject))
+                        result["repair"] = handoffs.describe(db, result, self.local or bool(session.subject))
                     return self.respond(200 if result else 404, result)
         except sqlite3.Error:
             return self.respond(503, {"error": "Database unavailable"})
@@ -364,6 +389,24 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
                 raise ValueError("Expected a JSON object.")
+            if self.local and self.path == "/api/github/link":
+                if not self.clerk:
+                    raise ValueError("Configure Clerk to link a GitHub account.")
+                verified = self.clerk.verify(self.headers, "http://" + host, fresh=True)
+                if not verified:
+                    return self.respond(401, {"error": "Reconnect through Clerk."})
+                if not verified.handle:
+                    return self.respond(409, {"error": "Link GitHub in Connected accounts, then retry."})
+                with closing(sqlite3.connect(self.server.path)) as db, db:
+                    db.execute("INSERT OR REPLACE INTO github_connection VALUES(1,?)", (verified.handle,))
+                return self.respond(200, {"handle": verified.handle})
+            if self.local and self.path == "/api/github/unlink":
+                with closing(sqlite3.connect(self.server.path)) as db, db:
+                    db.execute("DELETE FROM github_connection")
+                    db.execute("UPDATE repositories SET scope='all' WHERE scope!='all'")
+                return self.respond(200, {"ok":True})
+            if self.local and self.path in ("/api/login", "/api/logout"):
+                return self.respond(404, {})
             if self.path == "/api/login":
                 sample = self.server.demo or data.get("sample") is True
                 if self.clerk and not sample:
@@ -377,12 +420,12 @@ class Handler(BaseHTTPRequestHandler):
             if not session:
                 return self.respond(401, {"error": "Please sign in again."})
             if self.path == "/api/repair":
-                if not session.subject:
+                if not (self.local or session.subject):
                     return self.respond(403, {"error": "Sign in to manage a coding session."})
                 with closing(self.database(session)) as db:
                     if data.get("action") in ("discover", "pair"):
                         name = monitor.repository_name(data.get("name"))
-                        workspace = workspaces.personal(self.server.path,self.clerk.issuer,session.subject).stem
+                        workspace = self.workspace_id(session)
                         return self.respond(200, discovery.handle(db,workspace,name,data))
                     link = data.get("link")
                     if not isinstance(link, str) or not link:
@@ -396,18 +439,18 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("Confirm the agent handoff.")
                 return self.respond(200, {"ok": True})
             if self.path == "/api/pr-review":
-                if not session.subject:
+                if not (self.local or session.subject):
                     return self.respond(403, {"error": "Sign in to review a public pull request."})
                 with closing(self.database(session)) as db:
                     return self.respond(200, reviews.review(db, data))
             if self.path != "/api/repositories":
                 return self.respond(404, {})
-            if (session.subject and not session.handle and data.get("action") in ("scope", "connect")
+            if ((self.local or session.subject) and not session.handle and data.get("action") in ("scope", "connect")
                     and data.get("scope") != "all"):
                 raise ValueError("Link GitHub to monitor your personal activity.")
             name = monitor.repository_name(data.get("name"))
             action = data.get("action")
-            if action in ("watch","unwatch") and not session.subject:
+            if action in ("watch","unwatch") and not (self.local or session.subject):
                 return self.respond(403, {"error": "Sign in to monitor PR failures."})
             with closing(self.database(session)) as db:
                 if action == "import" and not session.sample:
@@ -468,7 +511,12 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(code, {"message": message})
 
 
-def serve(path, port, *, secret=None, demo=False):
+def local_worker(path, model, stopped):
+    with closing(connect(path)) as db:
+        run_worker(db, 3600, model, stopped=stopped)
+
+
+def serve(path, port, *, secret=None, demo=False, local=False, model=None):
     from ci_inbox.demo import seed
 
     with closing(connect(path)) as db:
@@ -478,21 +526,31 @@ def serve(path, port, *, secret=None, demo=False):
         server.secret = secret
         server.demo = demo
         server.sessions = DemoSessions()
-        server.clerk = None if demo or secret else clerk_auth.configured()
+        server.local = local and not (demo or secret)
+        server.clerk = None if demo or secret else clerk_auth.configured(optional=server.local)
         stopped = threading.Event()
-        if not secret:
+        if server.local:
+            server.model = getattr(model, "model", "Local rules")
+            server.worker = threading.Thread(target=local_worker, args=(path,model,stopped), daemon=True)
+            server.worker.start()
+        elif not secret:
             server.sample_path = path if demo else Path(folder) / "examples.sqlite"
             with closing(connect(server.sample_path)) as db:
                 db.executescript(monitor.SCHEMA)
                 if not demo:
                     seed(db, None, time.time())
                 monitor.seed_activity(db, time.time())
-            threading.Thread(target=monitor.poll, args=(path, stopped, follow_next), daemon=True).start()
+        if not secret:
+            threading.Thread(target=monitor.poll, args=(path, stopped, follow_next),
+                             kwargs={"local":server.local}, daemon=True).start()
             if not demo:
-                threading.Thread(target=handoffs.relay, args=(path, stopped), daemon=True).start()
+                threading.Thread(target=handoffs.relay, args=(path, stopped),
+                                 kwargs={"local":server.local}, daemon=True).start()
         route = "/github" if secret else "/"
         print(f"Listening on http://127.0.0.1:{port}{route}", flush=True)
         try:
             server.serve_forever()
         finally:
             stopped.set()
+            if server.local:
+                server.worker.join(timeout=2)

@@ -111,7 +111,8 @@ def pair(db, name, agent, path, session=None, automatic=False, hook=None, *, exp
 
 def pairing_command(args):
     import sys
-    target = next((p for p in workspaces.saved(args.db) if p.stem == args.workspace), None)
+    target = (Path(args.db) if args.workspace == "local" and Path(args.db).is_file() else
+              next((p for p in workspaces.saved(args.db) if p.stem == args.workspace), None))
     if not target:
         raise ValueError("Open Repositories and use the workspace ID shown under Connect agent.")
     hook = json.loads(sys.stdin.read(1048576)) if args.hook else None
@@ -312,9 +313,9 @@ def service(db, *, delivery_only=False):
         dispatch(db, delivery_only=delivery_only)
 
 
-def relay(path, stopped):
+def relay(path, stopped, *, local=False):
     while not stopped.wait(3):
-        for target in workspaces.saved(path):
+        for target in ((path,) if local else workspaces.saved(path)):
             if stopped.is_set():
                 return
             try:

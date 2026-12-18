@@ -4,34 +4,41 @@ Track a failed PR build through its first rerun. A durable worker opens one inci
 
 See the [single-agent and two-agent comparison](eval/agent-comparison.md) for accuracy, evidence quality, timing and failure cases.
 
-## Start the workspace
+## Run locally
 
-Use Python 3.10+, Node 20.9+ for Clerk CLI setup, curl, and a recent [llama.cpp](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) build with `llama-server` on your path.
+Install from a checkout with Python 3.10 or newer. With uv installed, run the following from the repository root.
 
-For a fresh checkout, install the Python dependencies and link the Clerk development application. Skip the CLI setup if the development keys are already configured. Use the Clerk Dashboard to enable GitHub under social connections.
+```sh
+uv tool install .
+ci-failure-inbox start
+```
+
+Alternatively, run `python3 -m pip install .` in a virtual environment and use the same command. The package includes its UI and fonts. No frontend build, account, model download or paid subscription is required.
+
+Open the [build dashboard](http://127.0.0.1:8765/). The server, monitor, worker and optional session relay run together. Stop them with Ctrl+C. Add `--port 8767` after `start` to change ports. Running `ci-failure-inbox` with no arguments also starts the dashboard.
+
+The installed command uses `~/.ci-failure-inbox/inbox.sqlite` from any directory. Set `CI_INBOX_HOME` to choose another data directory. Back up the directory with the app stopped. Anyone who can reach this loopback service can manage the workspace, including configured agent and paid actions. Use it on a trusted machine and keep the port private.
+
+### Connect GitHub
+
+1. Paste a public GitHub URL or `owner/repo` on the dashboard. Each row shows the latest workflow result and up to twelve runs, newest on the right. Open a result to inspect its run or incident. When a repository has no recent Actions runs, the dashboard also looks for status providers on the most recent observed push to its default branch.
+2. To browse your public repositories or filter by your contributions, choose **Settings → Connect GitHub**. Enable GitHub in Clerk and provide `CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY` through the environment or `~/.ci-failure-inbox/.env.local` before starting the installed command. Only the verified public GitHub handle is saved by the connection. Disconnecting clears it and resets personal filters. A connection grants no private repository access.
+3. Use **Repositories** to edit the scope, sync, pause, resume, or disconnect. Disconnecting removes activity for that repository and preserves existing incidents. The scope controls visibility in the feed. Sync reads and caches all recent public activity for that repository.
+4. In **Repositories**, turn on **Watch PR failures** to follow new failed GitHub Actions PR runs for all contributors. To follow a specific existing run, choose **Workflow runs → Track failure**. **Pull requests** shows CI runs matched by exact head commit and links to related incidents.
+
+### Choose a local model
+
+The installed command starts with offline rules. For AI diagnosis, pass `--ollama-model MODEL` for a running Ollama server on port 11434 or `--llama-model MODEL` for a llama.cpp server on port 9931. OpenAI diagnosis requires explicitly selecting `--openai-model MODEL` and providing an API key.
+
+To launch Qwen with the workspace from a checkout, install curl and llama.cpp with `llama-server` on your PATH, then run the following.
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install .
-npx -y clerk@latest auth login
-npx -y clerk@latest link --app YOUR_APPLICATION_ID
-npx -y clerk@latest env pull
-npx -y clerk@latest doctor
-```
-
-The server loads `CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY` from the process environment or the local configuration. Keep the secret key on the server and keep `.env.local` out of Git. Launch from the repository root.
-
-```sh
 ./run-local.sh start
 ```
 
-Open [CI Failure Inbox](http://127.0.0.1:8765/). The launcher starts Qwen, one worker, and the web server. Each Clerk account has a separate SQLite database in `inbox.sqlite.workspaces/`. The base `inbox.sqlite` holds local CLI activity. Stop them together with Ctrl+C. Use `INBOX_DB` to choose another database. For monitoring alone, run `.venv/bin/python inbox.py serve`. Start a separate worker to process queued incidents in that mode.
-
-1. Choose **Connect a repository** and sign in with GitHub. If you sign in by email, open **Settings → Link GitHub → Connected accounts** to enable your repository list and personal filters. A newly linked account may take up to a minute to appear.
-2. Select one of your recently updated public repositories or paste a public GitHub URL or `owner/repo`. Choose **Maintainer** to see all contributors, **All my activity** for events attributed to your handle, or just your pull requests or pushes.
-3. Use **Repositories** to edit the scope, sync, pause, resume, or disconnect. Disconnecting removes activity for that repository and preserves existing incidents. The scope controls visibility in the feed. Sync reads and caches all recent public activity for that repository.
-4. In **Repositories**, turn on **Watch PR failures** to follow new failed GitHub Actions PR runs for all contributors. To follow a specific existing run, choose **Workflow runs → Track failure**. **Pull requests** shows CI runs matched by exact head commit and links to related incidents.
-5. **Explore demo** opens a separate sample database. It resets when the server stops. On the regular server sample diagnoses use offline rules. The dedicated demo command below runs examples through the chosen model.
+This launcher uses the same default data directory as the installed command and reads configuration from the checkout's `.env.local` or `.env`. Use only one launcher at a time. Set `INBOX_DB` to override the shell launcher's database.
 
 ### Follow a failed build
 
@@ -45,7 +52,7 @@ The default background worker runs locally. A different local GGUF file can be s
 
 Open **Incidents → Failure brief** to preview or copy the repair prompt. It asks the agent to fix the failure and confirm the check passes. For runner failures, the agent can report a blocker. The prompt includes the repository, commit, branch, failed job, diagnosis, up to three quoted lines and the GitHub job URL when available. After a passing rerun, only the original evidence and diagnosis remain in the brief. CI tracking continues independently.
 
-1. In **Repositories → Connect agent**, the server looks up matching local Git checkouts and sessions. Select the session, choose **Ask before sending** or **Send automatically**, and click **Connect session**. No command or session ID is needed for discovered matches. Connecting does not send anything.
+1. Optionally choose **Settings → Preferred coding tool** to filter sessions by tool. In **Repositories → Connect agent**, the server looks up matching local Git checkouts and sessions. Select the session, choose **Ask before sending** or **Send automatically**, and click **Connect session**. No command or session ID is needed for discovered matches. Connecting does not send anything.
 2. The server verifies the GitHub origin, branch and current commit again before it links a session. Choose a coding tool to narrow the search. The picker suggests a unique recorded commit match first. If none exists, it looks for a Git co-author matching the tool and a session active within 30 minutes of the commit or spanning its timestamp. These are hints about authorship. Ties stay unselected. **Unlink** removes the binding. For automatic handoff, connect before the failure. After a new commit scan again or use the hooks below.
 3. A waiting incident can go to a matching session with confirmation. Automatic sends require a unique match, a cited diagnosis from log evidence and no model fallback. Ambiguous matches stay manual. The relay checks for a clean, unchanged checkout and stops if the repository is paused, a rerun is pending or the incident has expired.
 
@@ -56,7 +63,7 @@ The relay uses the account configured in the local CLI. The supported commands t
 For commit attribution across turns, configure the same local command on the `UserPromptSubmit` and `Stop` events in [Codex hooks](https://developers.openai.com/codex/hooks/) or [Claude Code hooks](https://code.claude.com/docs/en/hooks). Use absolute paths, replace `--session ID` with `--hook`, and target the correct workspace and checkout. For example, a hook command can use the following form.
 
 ```sh
-/path/to/inbox/.venv/bin/python /path/to/inbox/inbox.py --db /path/to/inbox/inbox.sqlite pair --workspace WORKSPACE_ID --repo owner/project --agent codex --checkout /path/to/project --hook
+/path/to/ci-failure-inbox pair --workspace local --repo owner/project --agent codex --checkout /path/to/project --hook
 ```
 
 The hook compares HEAD at the start and end of the turn for the same checkout and session. It ignores chat history and stores only routing metadata. Concurrent edits in a shared checkout can misattribute a commit. Use separate checkouts or explicit pairing in that case. Remove configured hooks to prevent future pairings.
@@ -67,9 +74,9 @@ The relay records at most one handoff per repository and commit in a workspace. 
 
 The first `./run-local.sh start` downloads and verifies [Qwen3.5 9B Q4_K_M](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF) (about 5.7 GB). The launcher serves it through llama.cpp on loopback port 9931. The worker and the PR reviewer share the model. Use `INBOX_MODEL_PROFILE=baseline` for the smaller Qwen2.5 0.5B CI profile, which disables local PR reviews.
 
-1. Sign in and open **Pull requests → Analyze past PRs**. Pick a connected public repository. Choose a recent PR or enter any PR number from that repository, including merged and closed PRs.
+1. Open **Pull requests → Analyze past PRs**. Pick a connected public repository. Choose a recent PR or enter any PR number from that repository, including merged and closed PRs.
 2. Choose **Local · Qwen3.5 9B** for a review without OpenAI charges. The report shows what changed, file notes, test coverage and suggested checks. The reviewer reads the diff and never executes repository code or posts to GitHub.
-3. With `OPENAI_API_KEY` configured, **OpenAI · GPT-6 Luna** is preselected for manual PR reviews. Confirming the charge allows one API request for the public title and selected changes. Set `OPENAI_MODEL` to override the cloud model. The key is shared by signed-in users of this local server. Demo accounts cannot use it. The confirmation is per request and does not enforce a dollar limit. This choice is independent of the CI worker.
+3. With `OPENAI_API_KEY` configured, **OpenAI · GPT-6 Luna** is preselected for manual PR reviews. Confirming the charge allows one API request for the public title and selected changes. Set `OPENAI_MODEL` to override the cloud model. The key is available to anyone who can use the local service. Demo accounts cannot use it. The confirmation is per request and does not enforce a dollar limit. This choice is independent of the CI worker.
 4. **Saved reviews** shows the latest 100 reports across your workspace. **Open** reads a saved report. **Compare** shows saved local and cloud analyses of the same revision side by side. **Analyze latest** opens the model picker. When the provider, model, head and base commits match, the app reuses the saved review. Disconnecting the repository deletes its reviews.
 
 The reviewer considers the first 100 changed files from GitHub, taking up to 20 text patches within a combined character budget of 13,000, with up to 5,500 characters per patch. It skips common key files, environment files, lockfiles and binaries. Reports flag omissions. Redaction is best effort. Review the public diff before opting into cloud analysis. See the [Qwen and Luna comparison](eval/pr-review-benchmark.md) for results and limits from one merged PR.
@@ -80,13 +87,11 @@ The server polls active repositories about every 15 minutes. Each snapshot reads
 
 The feed scope controls activity visibility. The optional CI watch covers all contributors. The independently configured workflow job receiver still processes signed incident deliveries.
 
-### Identity and deployment
+### Local data and identity
 
-ClerkJS serves the sign-in, sign-up, and profile controls. The Python server validates the session signature with Clerk’s public keys and checks its issuer, expiration, session ID, and authorized origin. It resolves the verified GitHub account using the Clerk Backend API. The repository picker shows up to 100 recently pushed public repositories owned by that account. Monitoring reads public data and never requests write access. GitHub login alone does not grant private repository access. Private monitoring would require a separate, scoped GitHub integration.
+Only the GitHub connection flow needs Clerk. It verifies the signed session and checks for a verified GitHub account. The GitHub picker lists up to 100 recently pushed public repositories. You can continue monitoring by URL without Clerk.
 
-The server listens on loopback only. The sample workspace uses an independent temporary database. Signed webhooks for a public repository can update connected personal workspaces while they are active. Private webhook deliveries stay in the CLI database. The worker also drains the personal databases, using the same provider selection as the CLI. Existing CLI incidents stay in the base database. To send a sanitized log to a personal inbox, target that workspace’s SQLite file with `--db` for the event command.
-
-Keep the development server local. Before hosting, configure a production Clerk instance, your GitHub OAuth application, a trusted HTTPS origin, and a production web server. See [Clerk GitHub setup](https://clerk.com/docs/guides/configure/auth-strategies/social-connections/github) and [session verification](https://clerk.com/docs/guides/sessions/manual-jwt-verification).
+The local dashboard uses its own database. Existing per-account workspaces stay separate. To open those, use the original checkout and database with `.venv/bin/python inbox.py serve` and a separate worker, with Clerk configured. The `demo` command uses temporary data.
 
 ## Run the local demo
 
@@ -101,28 +106,21 @@ For a quick rules-only preview, run `python3 inbox.py demo`. The offline demo us
 
 ## Review a job
 
-Run these two commands in separate terminals from the project folder. The worker watches the base database and personal workspaces.
+With the installed service running, queue an initial failure and a passing rerun in another terminal. The worker processes events asynchronously.
 
 ```sh
-./run-local.sh worker
-.venv/bin/python inbox.py serve
+ci-failure-inbox event f-1 build-42 failure test
+ci-failure-inbox event r-1 build-42 rerun pass
+ci-failure-inbox show build-42
 ```
 
-Queue an initial failure and a passing rerun from a third terminal.
-
-```sh
-python3 inbox.py event f-1 build-42 failure test
-python3 inbox.py event r-1 build-42 rerun pass
-python3 inbox.py show build-42
-```
-
-The worker runs asynchronously. The dashboard refreshes every five seconds. Press `/` to search by job, repository, branch, or run. Use the status filter to find incidents that need review. Expand event details to see the source, delivery ID, and processing attempt. The copy controls export the cited evidence block or the complete incident JSON.
+The incident inbox refreshes every five seconds. Press `/` to search by job, repository, branch, or run. Use the status filter to find incidents that need review. Expand event details to see the source, delivery ID, and processing attempt. The copy controls export the cited evidence block or the complete incident JSON.
 
 For real job output, substitute your own sanitized UTF-8 files (up to 1 MiB each).
 
 ```sh
-python3 inbox.py event f-2 build-43 failure --log-file first.log
-python3 inbox.py event r-2 build-43 rerun --log-file retry.log
+ci-failure-inbox event f-2 build-43 failure --log-file first.log
+ci-failure-inbox event r-2 build-43 rerun --log-file retry.log
 ```
 
 Each file represents a failure. Use `rerun pass` for a successful retry. Choose a new case ID for each job run and a distinct event ID per delivery. The built-in fixtures are `test`, `dependency`, `runner`, `unclear`, and `pass`. Use `--db PATH` before the subcommand to choose a database, or set `INBOX_DB` for the shell launcher. Start one worker per database.
