@@ -2,7 +2,7 @@
 <html lang="en" data-theme="dark"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Workspace · CI Failure Inbox</title>
-<link rel="preload" href="/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/workspace.css">
 <script src="/shared.js" defer></script><script src="/reviews.js" defer></script><script src="/workspace.js" defer></script>
 </head>
@@ -12,6 +12,7 @@
 <aside id="rail">
   <div data-brand></div>
   <nav aria-label="Workspace">
+    <h2>Workspace</h2>
     <a href="/overview" data-symbol="overview">Build dashboard</a>
     <a href="/repositories" data-symbol="repo">Repositories</a>
     <a href="/runs" data-symbol="run">Workflow runs</a>
@@ -30,7 +31,7 @@
 <div class="body">
 <header>
   <button id="menu" title="Menu" aria-label="Menu" data-symbol="menu" aria-expanded="false" aria-controls="rail"></button>
-  <span id="mode"></span><span id="crumb" data-symbol="arrow"></span>
+  <span data-symbol="monitor" id="mode"></span><span id="crumb" data-symbol="arrow"></span>
   <div class="tools">
     <a id="runtime" href="/settings" hidden></a>
     <button id="refresh" title="Refresh workspace" aria-label="Refresh workspace" data-symbol="refresh"></button>

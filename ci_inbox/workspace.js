@@ -235,8 +235,9 @@ function onboarding() {
     block("buttons", connectButton(), anchor("/login?sample=1", "btn", "Explore sample data")));
 }
 function panel(label, href, children) {
-  return node("section", "panel", block("panelTitle", heading(label),
-    anchor(href, "more", "View all", icon("right"))), ...children);
+  const symbol = {"/runs":"run","/activity":"timeline","/inbox":"inbox"}[href] || "stack";
+  return node("section", "panel", block("panelTitle", icon(symbol),heading(label),
+    anchor(href, "more", "View all", icon("arrow"))), ...children);
 }
 function incidentRow(item) {
   return anchor(incidentURL(item), "row",
@@ -252,9 +253,12 @@ function activityRow(item, compact = false) {
   const url = githubURL(repository) + parts[kind] + encodeURIComponent(ref.split(":")[0]);
   const linked = kind === "run" ? data.incidents.filter(inc =>
     inc.identity.repository === repository && String(inc.identity.run) === ref) : [];
-  const name = node("b", "", title, node("span", "ref", shortRef));
+  const refLabel = node("span", "ref", shortRef);
+  const name = node("b", "", title, refLabel);
+  const activityMeta = [repository, "@"+actor];
+  if (branch && title!=="Push to "+branch) activityMeta.push(branch);
   const children = [block("symbol " + kind, icon(kind)),
-    block("grow", name, block("sub", repository, " · @", actor, branch ? " · " + branch : "")),
+    block("grow", name, block("sub", activityMeta.join("  ·  "))),
     statusTag(status), timeLabel(occurred)];
   if (!compact && kind === "pull" && canManage()) {
     const saved = data.reviews.find(record => record.repository === repository && String(record.number) === ref &&
@@ -304,7 +308,11 @@ function activityRow(item, compact = false) {
     link.setAttribute("aria-label", link.title);
     children.push(link);
   }
-  return block("row", ...children);
+  if (compact && !sampleRepo(repository)) {
+    children.pop();
+    return external(url,"row activity-"+kind,...children);
+  }
+  return block("row activity-"+kind, ...children);
 }
 function canManage() {
   return data.local || data.authenticated;
@@ -315,6 +323,27 @@ function runLink(run) {
     String(i.identity.run)===run.ref);
   return incident ? incidentURL(incident) :
     "/runs?repo="+encodeURIComponent(run.repository)+"&q="+encodeURIComponent("#"+run.ref);
+}
+
+function repoMark(name) {
+  let hash = 0;
+  for (const char of name) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return node("span","repoMark tone"+hash%5,icon("box"));
+}
+
+function pipeline() {
+  const art = block("pipeline");
+  art.setAttribute("aria-hidden","true");
+  const line = document.createElementNS("http://www.w3.org/2000/svg","svg");
+  line.setAttribute("viewBox","0 0 320 88");
+  for (const d of ["M0 44H320","M0 16H78C110 16 106 44 140 44H180C214 44 210 16 242 16H320",
+      "M0 72H78C110 72 106 44 140 44H180C214 44 210 72 242 72H320"]) {
+    const path = document.createElementNS(line.namespaceURI,"path");
+    path.setAttribute("d",d);
+    line.append(path);
+  }
+  art.append(line, ...["branch","terminal","run","check","box"].map(key=>node("span","stage "+key,icon(key))));
+  return art;
 }
 
 function runMark(status) {
@@ -341,7 +370,7 @@ function buildTable(repos,runs) {
       marks.append(mark);
     }
     const [owner,name] = repo.name.split("/");
-    const main = anchor("/runs"+path,"projectLink",icon("repo"),
+    const main = anchor("/runs"+path,"projectLink",repoMark(repo.name),
       block("grow",node("b","",node("span","owner",owner+" / "),name),
         block("sub",icon("branch"),repo.branch,repo.watching && !repo.paused ? " · Watching PRs" : "")));
     const open = anchor("/repositories#"+encodeURIComponent(repo.name),"manage",icon("settings"));
@@ -349,14 +378,40 @@ function buildTable(repos,runs) {
     open.title = "Manage "+repo.name;
     const row = node("tr","",node("td","",main),
       node("td","",result ? anchor(repo.paused || repo.error ? open.href : runLink(latest),
-          "result "+result,runMark(result),pretty(result)) : text("No runs","quiet")),
-      node("td","",latest ? marks : text(repo.scope==="all" ? "No workflow history" : "No matching runs","quiet")),
+          "result "+result,runMark(result),pretty(result)) : block("result quiet",icon("waiting"),"No runs")),
+      node("td","",latest ? marks : block("vacant",...Array.from({length:12},()=>node("i","")))),
       node("td","",latest ? timeLabel(latest.occurred) : text("—","quiet")),node("td","",open));
     body.append(row);
   }
   return node("section","panel buildPanel",block("panelTitle",
-    heading("Repositories"), node("span","quantity",String(repos.length)),
-    anchor("/repositories","more","Manage",icon("right"))),table);
+    icon("repo"),heading("Repositories"), node("span","quantity",String(repos.length)),
+    anchor("/repositories","more","Manage",icon("arrow"))),table);
+}
+
+let feedKind = "all";
+function changeFeed(activity) {
+  const options = {all:"All",pull:"PRs",push:"Pushes"};
+  const controls = block("feedSwitch");
+  controls.setAttribute("role","group");
+  controls.setAttribute("aria-label","Filter repository activity");
+  const rows = block("feedRows");
+  const more = anchor("/activity","more","View all",icon("arrow"));
+  const update = ()=>{
+    for (const option of controls.children)
+      option.setAttribute("aria-pressed",String(option.dataset.kind === feedKind));
+    const feed = activity.filter(a=>a.kind!=="run" && (feedKind==="all" || a.kind===feedKind));
+    more.href = {all:"/activity",pull:"/pulls",push:"/pushes"}[feedKind];
+    rows.replaceChildren(...feed.slice(0,6).map(a=>activityRow(a,true)));
+    if (!feed.length) rows.append(text({all:"No recent pull requests or pushes.",pull:"No matching pull requests.",push:"No matching pushes."}[feedKind],"noActivity"));
+  };
+  for (const [key,label] of Object.entries(options)) {
+    const option = button(label,null,()=>{feedKind=key;update();},"feedOption");
+    option.dataset.kind = key;
+    controls.append(option);
+  }
+  update();
+  return node("section","panel changes",block("panelTitle",icon("timeline"),heading("Activity"),controls),
+    rows,block("feedFooter",more));
 }
 
 function overview() {
@@ -380,22 +435,20 @@ function overview() {
         block("symbol "+check.status,runMark(check.status)),
         block("grow",node("b","",check.name,node("span","ref",repo.checkedCommit.slice(0,7))),
           block("sub",repo.name+" · "+repo.branch)),statusTag(check.status),timeLabel(check.occurred))));
-    const feed = activity.filter(a=>a.kind!=="run").slice(0,6).map(a=>activityRow(a,true));
     if (!recent.length) {
-      const noRuns = block("noRuns",icon("run"),heading("No workflow runs yet"),
-        text("GitHub Actions runs matching your filters will appear here."));
+      const noRuns = block("noRuns",pipeline(),heading("No workflow runs yet"),
+        text("New GitHub Actions runs will appear here."));
       if (repositories.length===1 && !data.sample)
-        noRuns.append(external(githubURL(repositories[0].name)+"/actions","more","Open GitHub Actions"));
+        noRuns.append(external(githubURL(repositories[0].name)+"/actions","btn compact",icon("github"),"Open GitHub Actions"));
       recent.push(noRuns);
     }
-    if (!feed.length) feed.push(text("No matching pushes or pull requests.","noActivity"));
     const right = block("sideFeed");
     if (attention.length || waiting.length) right.append(panel("Open incidents","/inbox",
       [...attention,...waiting].slice(0,3).map(incidentRow)));
-    right.append(panel("Pull requests & pushes","/activity",feed));
+    right.append(changeFeed(activity));
     const left = block("sideFeed runFeed",panel("Recent runs","/runs",recent));
-    if (checks.length) left.append(node("section","panel",block("panelTitle",heading("Commit checks"),
-      anchor("/pushes","more","Pushes",icon("right"))),...checks));
+    if (checks.length) left.append(node("section","panel",block("panelTitle",icon("checks"),heading("Commit checks"),
+      anchor("/pushes","more","Pushes",icon("arrow"))),...checks));
     content.push(block("buildColumns",left,right));
   } else {
     content.push(onboarding());
@@ -586,7 +639,7 @@ function repositories() {
       const [label,,symbol] = pages[route];
       tabs.append(anchor("/" + route + "?repo=" + encodeURIComponent(name), "more", icon(symbol), label));
     }
-    const card = node("section", "panel repo", block("repoTitle", icon("repo"), sample ? heading(name) :
+    const card = node("section", "panel repo", block("repoTitle", repoMark(name), sample ? heading(name) :
       external(githubURL(name), "repoName", heading(name)), statusTag(paused ? "paused" : error ? "sync_error" : sample ? "sample" : "active")),
       block("sub", icon("branch"), branch, sample ? " · Example data" : " · Synced " + age(synced)), tabs);
     card.id = name;
@@ -656,7 +709,9 @@ function activity() {
 }
 function settings() {
   function setting(label, help, action) {
-    return block("setting", block("grow", heading(label), text(help)), action);
+    const symbol = label.startsWith("GitHub") || label==="Connect GitHub" ? "github" :
+      label==="Appearance" ? "palette" : label==="Preferred coding tool" ? "terminal" : "cpu";
+    return block("setting", icon(symbol), block("grow", heading(label), text(help)), action);
   }
   if (data.local) {
     const preference = select("preferredTool","Preferred coding tool",{all:"All tools",...agentNames},preferredTool());
@@ -724,7 +779,7 @@ async function load(manual = false, force = false) {
     $("logout").title = data.sample ? "Leave demo" : "Sign out";
     $("logout").setAttribute("aria-label", $("logout").title);
     $("avatar").textContent = data.handle.slice(0,2).toUpperCase();
-    $("mode").textContent = data.sample ? "Sample workspace" : "Local workspace";
+    $("mode").replaceChildren(icon("monitor"),data.sample ? "Sample workspace" : "Local workspace");
     if (data.local) {
       $("logout").hidden = true;
       $("avatar").replaceChildren(icon(data.handle ? "user" : "terminal"));

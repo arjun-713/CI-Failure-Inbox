@@ -11,7 +11,7 @@ button:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
 button:disabled { opacity: .35; cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 svg { width: 17px; height: 17px; flex: none; }
-svg:not(.brand) { fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+header strong{font-family:var(--display)}
 header, .spread, h1, .searchbar, .search, .state, .title, .meta, .meta span, .badge,
 #toolbar, #trail, .actions, .tabs, .event-title, .finding, .provider, .logbar, summary, dl > div {
   display: flex; align-items: center; gap: 8px;
@@ -46,7 +46,7 @@ input::placeholder { color: var(--muted); }
 kbd { font: 11px/18px var(--mono); padding: 0 5px; background: var(--raised); border: 1px solid var(--edge); color: var(--muted); }
 input:not(:placeholder-shown) + kbd { display: none; }
 #filter { width: 36px; color: var(--copy); }
-#filter.active, #filter[aria-expanded=true] { color: var(--accent); background: var(--active); border-color: var(--active-edge); }
+#filter.active, #filter[aria-expanded=true] { color: var(--accent); background: var(--pick); border-color: var(--pick-line); box-shadow:inset 0 1px var(--top-light); }
 #menu {
   position: absolute; z-index: 3; right: 0; top: calc(100% + 7px); background: var(--raised);
   border: 1px solid var(--edge); padding: 5px; border-radius: 11px;
@@ -65,10 +65,10 @@ nav { padding: 9px 10px 22px; }
   border-radius: 10px; border: 1px solid transparent; margin-bottom: 3px;
 }
 .incident[aria-current=true], .incident[aria-current=true]:hover:not(:disabled) {
-  background: var(--active); border-color: var(--active-edge);
+  background: var(--pick); border-color: var(--pick-line); box-shadow:inset 0 1px var(--top-light);
 }
 .incident strong, .repo, #trail span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.incident strong { color: var(--ink); font-weight: 570; font-size: 14px; letter-spacing: -.012em; }
+.incident strong { color: var(--ink); font-weight: 570; font-size: 15px; letter-spacing: -.018em; }
 time { white-space: nowrap; color: var(--muted); font-size: 12px; }
 .repo { font-size: 12.5px; margin: 2px 0 8px; color: var(--muted); }
 .repo span { margin-left: 8px; font: 11.5px var(--mono); }
@@ -93,17 +93,17 @@ main { min-width: 0; }
 article { max-width: 980px; margin: auto; padding: clamp(24px,3vw,42px) clamp(26px,4.2vw,66px) 70px; overflow-wrap: anywhere; }
 article:focus { outline: none; }
 .title { gap: 14px; flex-wrap: wrap; }
-h2 { font-size: clamp(25px,2.25vw,32px); font-weight: 620; line-height: 1.22; letter-spacing: -.036em; }
+h2 { font-size: 30px; font-weight: 620; line-height: 1.22; letter-spacing: -.036em; }
 .badge {
   border: 1px solid color-mix(in srgb,var(--tone) 25%,transparent);
   background: color-mix(in srgb,var(--tone) 9%,transparent);
-  border-radius: 20px; padding: 3px 10px;
+  border-radius: 6px; padding: 4px 9px;
 }
 .meta { gap: 18px; color: var(--muted); margin: 11px 0 18px; font-size: 13px; flex-wrap: wrap; }
 .meta span { gap: 6px; min-width: 0; }
 .meta svg, .provider svg { width: 15px; height: 15px; }
 .outcome { font-size: 14px; color: var(--copy); }
-.repair{margin:16px 0;background:var(--rail);border:1px solid var(--border);border-radius:10px;padding:0 14px}
+.repair{margin:16px 0;background:var(--surface);border:1px solid var(--surface-edge);border-radius:10px;padding:0 14px;box-shadow:inset 0 1px var(--top-light)}
 .repair summary{min-height:44px;font-size:13px;color:var(--accent);font-weight:540;width:100%}
 .repair[open] summary svg{transform:none}
 .repair .count{margin-left:auto;color:var(--muted)}
@@ -111,7 +111,7 @@ h2 { font-size: clamp(25px,2.25vw,32px); font-weight: 620; line-height: 1.22; le
 .repair .hint{font-size:13px;line-height:1.5;margin-top:12px}
 .repair a{color:var(--accent)}
 .repairActions{display:flex;flex-wrap:wrap;gap:10px;padding:10px 0}
-.sendRepair{color:var(--bg);background:var(--accent);font-size:13px;padding:7px 12px;font-weight:550}
+.sendRepair{color:var(--key-text);background:var(--key-bg);font-size:13px;padding:7px 12px;font-weight:550}
 .tabs { gap: 25px; margin: 24px 0; border-bottom: 1px solid var(--border); }
 .tab { border-radius: 0; min-height: 41px; font-size: 13px; font-weight: 520; position: relative; }
 .tab:hover:not(:disabled) { background: transparent; color: var(--ink); }
@@ -260,3 +260,17 @@ dl > div + div { border-top: 1px solid var(--border); }
   header #workspace, header .brand { display:none; }
   .return-home { padding-right:8px; margin-right:6px; font-size:12px; }
 }
+
+.incident[aria-current=true] strong {color:var(--accent)}
+.incident[aria-current=true] .repo {color:var(--copy)}
+.incident time,.count,#total{font:11px var(--mono)}
+#menu button[aria-pressed=true] {color:var(--ink);box-shadow:inset 0 0 0 1px var(--pick-line)}
+#menu button[aria-pressed=true] .count {color:var(--accent)}
+.tab[aria-pressed=true] {font-weight:650}
+.log,.raw,.comparison{border-color:var(--surface-edge)}
+.logbar,.comparison thead th{background:var(--face);box-shadow:inset 0 1px var(--top-light)}
+.logbar{font:540 12px var(--display)}
+.logbar .count{font:11px var(--mono)}
+.empty .return-home{border:0;display:flex;align-items:center;gap:8px;padding:10px 14px;
+  margin:0;background:var(--face);border:1px solid var(--surface-edge);border-radius:7px}
+@media(max-width:650px){h2{font-size:24px}}

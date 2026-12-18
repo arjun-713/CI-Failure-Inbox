@@ -184,3 +184,8 @@ These checks incur no OpenAI charges. Stop the running local model before launch
 | 8. Pull request reviews | Local Qwen reviews, opt-in GPT-6 Luna, revision history and side-by-side comparisons |
 | 9. CI failure tracking | Automatic intake of new PR failures, public log retrieval, restartable follow-up and one-pass versus two-stage diagnosis evaluation |
 | 10. Coding session handoff | Compact failure briefs, local session pairing, opt-in dispatch and duplicate suppression |
+| 11. Local build dashboard | Single-command startup, repository history, commit checks, activity filters and optional GitHub connection |
+
+### Bundled UI assets
+
+The dashboard serves its assets from localhost. The package includes [Phosphor Icons](https://phosphoricons.com/) under the [MIT license](ci_inbox/phosphor-LICENSE.txt), plus [Space Grotesk](ci_inbox/space-grotesk-LICENSE.txt), [Instrument Sans](ci_inbox/instrument-sans-LICENSE.txt) and [JetBrains Mono](ci_inbox/jetbrains-mono-LICENSE.txt) under the SIL Open Font License.

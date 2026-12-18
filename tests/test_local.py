@@ -1,8 +1,10 @@
 """Local mode stays independent of personal Clerk databases."""
 import json
+import re
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from xml.etree import ElementTree
 
 import test_clerk
 import test_monitor as fixture
@@ -51,6 +53,21 @@ class LocalRoutes(unittest.TestCase):
         with patch("ci_inbox.discovery.discover",return_value=([],[])):
             self.assertEqual(self.request("/api/repair",dict(repo,action="discover")).status,200)
         self.assertEqual(self.request("/api/repair",dict(repo,action="discover"),"http://bad").status,403)
+
+    def test_dashboard_assets_are_available_offline(self):
+        for path in ("/instrument-sans.woff2", "/space-grotesk.woff2", "/jetbrains-mono.woff2"):
+            response = self.request(path)
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.read()[:4], b"wOF2")
+        for path in ("/icon.svg", "/select.svg", "/symbols.svg"):
+            root = ElementTree.fromstring(self.request(path).read())
+            self.assertEqual(root.tag, "{http://www.w3.org/2000/svg}svg")
+        symbols = {child.attrib["id"] for child in root}
+        for route in ("/overview", "/inbox"):
+            page = self.request(route).read().decode()
+            required = set(re.findall(r'data-(?:symbol|icon)="([^"]+)"', page))
+            self.assertTrue(required)
+            self.assertFalse(required - symbols)
 
     def test_only_verified_handle_persists_and_disconnect_resets_personal_scope(self):
         clerk = self.auth()

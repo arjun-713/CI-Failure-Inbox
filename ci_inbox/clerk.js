@@ -16,7 +16,7 @@ window.identityReady = (async () => {
       signInUrl: "/login" + next, signUpUrl: "/signup" + next,
       signInFallbackRedirectUrl: target, signUpFallbackRedirectUrl: target,
       afterSignOutUrl: "/",
-      appearance: {options:{socialButtonsVariant:"blockButton"}, variables: {colorPrimary:"#a0410e", fontFamily:"Geist, system-ui, sans-serif", borderRadius:"0.65rem"}}
+      appearance: {options:{socialButtonsVariant:"blockButton"}, variables: {colorPrimary:"#a0410e", fontFamily:"Instrument Sans, system-ui, sans-serif", borderRadius:"0.65rem"}}
     });
     if (form && local) {
       const status = document.getElementById("loginStatus");

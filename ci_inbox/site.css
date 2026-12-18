@@ -113,7 +113,10 @@ label{font-weight:560;font-size:14px}
 #accountButton{line-height:1}
 .login[data-local]{background:#101315;color:#f1f2f6}
 .login[data-local]::before{display:none}
-.login[data-local] .brand-link svg{background:#ffa361;stroke:#23180e}
+@font-face{font-family:"Instrument Sans";src:url("/instrument-sans.woff2") format("woff2");font-weight:400 700;font-display:swap}
+.login[data-local]{font-family:"Instrument Sans",system-ui,sans-serif}
 .login[data-local] .demo-link,.login[data-local] a:hover{color:#ffad68}
 .login[data-local] #loginStatus{max-width:45ch;color:#c8cad3}
 .login[data-local] #clerkForm>.btn{background:#ffad68;color:#171b1e;border:0;margin:5px}
+.brand-mark{width:32px;height:32px}
+svg.glyph{stroke:none;fill:currentColor}

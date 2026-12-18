@@ -1,13 +1,19 @@
 @font-face {
-  font-family: Geist;
-  src: url("/geist.woff2") format("woff2");
-  font-weight: 100 900;
+  font-family: "Space Grotesk";
+  src: url("/space-grotesk.woff2") format("woff2");
+  font-weight: 300 700;
   font-display: swap;
 }
 @font-face {
-  font-family: "Geist Mono";
-  src: url("/geist-mono.woff2") format("woff2");
-  font-weight: 100 900;
+  font-family: "Instrument Sans";
+  src: url("/instrument-sans.woff2") format("woff2");
+  font-weight: 400 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/jetbrains-mono.woff2") format("woff2");
+  font-weight: 100 800;
   font-display: swap;
 }
 :root {
@@ -20,7 +26,7 @@
   --edge: #40494d;
   --ink: #f1f2f6;
   --copy: #c8cad3;
-  --muted: #9a9ea9;
+  --muted: #a1aaaf;
   --accent: #ffad68;
   --active: #372a21;
   --active-edge: #644528;
@@ -31,9 +37,11 @@
   --code: #0c0d10;
   --code-text: #dadde7;
   --shadow: #0006;
-  --mono: "Geist Mono", ui-monospace, monospace;
+  --mono: "JetBrains Mono", ui-monospace, monospace;
   --header: 62px;
-  font: 14px/1.5 Geist, sans-serif;
+  --display: "Space Grotesk", "Instrument Sans", sans-serif;
+  --face: color-mix(in srgb,var(--raised) 70%,var(--rail));
+  font: 14px/1.5 "Instrument Sans", system-ui, sans-serif;
   color: var(--ink);
   background: var(--bg);
   font-variant-numeric: tabular-nums;
@@ -66,3 +74,26 @@
 [hidden] { display: none !important; }
 ::selection { background: #ac4818; color: white; }
 body, h1, h2, h3, p, dl, dd, ol, pre { margin: 0; }
+
+/* Shared controls and selection states */
+svg.glyph {fill:currentColor;stroke:none}
+h1,h2,h3,.brand-link {font-family:var(--display)}
+button,a,input,select,summary { -webkit-tap-highlight-color:transparent }
+:root {
+  --surface-edge:color-mix(in srgb,var(--edge) 52%,var(--border));
+  --top-light:#ffffff0d;
+  --surface:color-mix(in srgb,var(--rail) 84%,var(--bg));
+  --pick:color-mix(in srgb,var(--accent) 8%,var(--rail));
+  --pick-line:color-mix(in srgb,var(--accent) 30%,var(--border));
+  --key-bg:#ffa865;
+  --key-text:#291708;
+}
+:root[data-theme=light] {
+  --surface:#fff;
+  --top-light:#fff;
+  --key-bg:#9c390c;
+  --key-text:#fff;
+}
+@media(prefers-reduced-motion:no-preference){
+  button,a,input,select,summary,.sessionChoice{transition:color .14s,background-color .14s,border-color .14s,box-shadow .14s}
+}
