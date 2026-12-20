@@ -257,6 +257,12 @@ def main(*, home=None):
     parser.add_argument("--db", type=Path, default=None)
     commands = parser.add_subparsers(dest="command", required=True)
     from ci_inbox import handoffs
+    auto = commands.add_parser("autopilot", help="Watch a trusted push branch and publish a scoped Codex repair")
+    auto.add_argument("--repo", required=True, help="Connected GitHub owner/repository")
+    auto.add_argument("--branch", required=True, help="Exact non-default branch")
+    auto.add_argument("--workflow", required=True, help="Workflow filename, e.g. tests.yml")
+    auto.add_argument("--file", required=True, help="Only tracked source file Codex can change")
+    auto.add_argument("--once", action="store_true", help="Stop after one repair cycle")
     pair = commands.add_parser("pair", help="Connect a trusted checkout and coding session")
     pair.add_argument("--workspace", required=True, help="Workspace identifier shown in Repositories")
     pair.add_argument("--repo", required=True)
@@ -300,6 +306,10 @@ def main(*, home=None):
             home.mkdir(mode=0o700, parents=True, exist_ok=True)
             os.chdir(home)
         args.db = args.db or Path("inbox.sqlite")
+        if args.command == "autopilot":
+            from ci_inbox.autopilot import watch
+            with closing(connect(args.db)) as db:
+                return watch(db, args)
         if args.command == "pair":
             return handoffs.pairing_command(args)
         if args.command in ("start", "serve", "demo", "webhook"):

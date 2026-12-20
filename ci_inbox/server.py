@@ -45,7 +45,7 @@ def github_event(db, headers, body, secret, now):
     return queue_job(db, delivery, body, now)
 
 
-def queue_job(db, delivery, body, now, *, job_log=None):
+def queue_job(db, delivery, body, now, *, job_log=None, repair=None):
     try:
         payload = json.loads(body)
         if payload["action"] != "completed":
@@ -55,7 +55,8 @@ def queue_job(db, delivery, body, now, *, job_log=None):
         if any(type(value) is not int or value < 1 for value in (attempt, job["id"], job["run_id"])):
             raise ValueError("Invalid run identity")
         outcome = job["conclusion"]
-        if outcome not in ("failure", "timed_out", "success") or (attempt == 1 and outcome == "success"):
+        if outcome not in ("failure", "timed_out", "success") or (
+                attempt == 1 and outcome == "success" and repair is None):
             return 204, ""
         identity = {
             "repository": field(payload["repository"], "full_name"),
@@ -68,6 +69,9 @@ def queue_job(db, delivery, body, now, *, job_log=None):
             identity["head_sha"] = job["head_sha"]
         key = [identity[name] for name in ("repository", "workflow", "run", "job")]
         case_id = "github:" + hashlib.sha256(json.dumps(key).encode()).hexdigest()
+        if repair is not None:
+            # Only the local watcher can link a different GitHub run to this incident.
+            case_id, identity["repair_of"] = repair
         lines = [f"Job {identity['job']} concluded with {outcome}"]
         for step in job.get("steps", []):
             if step["conclusion"] in ("timed_out", "failure"):
@@ -82,7 +86,7 @@ def queue_job(db, delivery, body, now, *, job_log=None):
                 "log": log, "digest": hashlib.sha256(body).hexdigest()}
     fixture = "pass" if outcome == "success" else "job"
     try:
-        added = submit(db, "github:" + delivery, case_id, "failure" if attempt == 1 else "rerun",
+        added = submit(db, "github:" + delivery, case_id, "failure" if attempt == 1 and not repair else "rerun",
                        fixture, now, fixtures={"job": log, "pass": ""}, delivery=metadata)
     except ValueError:
         return 409, "Conflicting delivery"

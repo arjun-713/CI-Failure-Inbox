@@ -222,24 +222,20 @@ def request(db, case, target=None):
         return bool(added.rowcount)
 
 
-def codex_probe(cwd, session):
-    instructions = ("This turn is a read-only CI delivery test. Do not use tools, edit files, "
-                    "or act on the repair request. Reply with only CI_BRIEF_RECEIVED followed "
-                    "by a space and the exact last line of the user message.")
+def codex_readonly(cwd, session, instructions, *, schema=None):
     args = ["exec","-C",cwd,"--sandbox","read-only","--ignore-user-config","--json",
             "-c",'approval_policy="never"',"-c",'web_search="disabled"',"-c","mcp_servers={}",
             "-c","developer_instructions="+json.dumps(instructions)]
     for feature in ("shell_tool","unified_exec","hooks","apps","plugins","computer_use","in_app_browser"):
         args.extend(("--disable",feature))
+    if schema:
+        args.extend(["--output-schema",str(schema)])
     return [*args,"resume",session,"-"]
 
 
-def verify_codex_probe(output, session, text):
-    # A resumed thread can answer the brief in prose. Require a completed
-    # turn from that exact thread, with either the marker or the exact job URL.
-    reference = text.strip().split("\n")[-1]
-    job = re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/\d+/job/\d+", reference)
-    started = acknowledged = completed = False
+def codex_reply(output, session):
+    started = completed = False
+    reply = ""
     try:
         for line in output.splitlines():
             event = json.loads(line)
@@ -252,22 +248,34 @@ def verify_codex_probe(output, session, text):
                 started = True
             elif kind == "item.completed" and event["item"].get("type") == "agent_message":
                 reply = event["item"]["text"].strip()
-                acknowledged = started and (
-                    reply == "CI_BRIEF_RECEIVED " + reference or
-                    bool(job and re.search(r"(?:^|[\s(<])" + re.escape(reference) + r"(?=$|[\s)>\]])", reply))
-                )
+                if not started:
+                    break
             elif kind == "turn.completed":
-                if not acknowledged:
+                if not reply:
                     break
                 completed = True
             elif kind in ("turn.failed","error"):
                 break
         else:
             if completed:
-                return
+                return reply
     except (KeyError, AttributeError, TypeError, json.JSONDecodeError):
         pass
     raise subprocess.SubprocessError("Unverified Codex delivery")
+
+
+def verify_codex_probe(output, session, text):
+    reply = codex_reply(output, session)
+    reference = text.strip().split("\n")[-1]
+    job = re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/\d+/job/\d+", reference)
+    if reply != "CI_BRIEF_RECEIVED " + reference and not (
+            job and re.search(r"(?:^|[\s(<])" + re.escape(reference) + r"(?=$|[\s)>\]])", reply)):
+        raise subprocess.SubprocessError("Unverified Codex delivery")
+
+
+def agent_env():
+    return {k:os.environ[k] for k in ("PATH","HOME","USER","LANG","TMPDIR","XDG_CONFIG_HOME")
+            if k in os.environ}
 
 
 def run_agent(link, text, *, delivery_only=False):
@@ -276,8 +284,7 @@ def run_agent(link, text, *, delivery_only=False):
     executable = executable_for(agent)
     if not executable:
         raise ValueError("Agent CLI unavailable. Check its installation and PATH.")
-    env = {k:os.environ[k] for k in ("PATH","HOME","USER","LANG","TMPDIR","XDG_CONFIG_HOME")
-           if k in os.environ}
+    env = agent_env()
     commands = {
         "codex": ["exec","-C",cwd,"--sandbox","workspace-write","resume",session,"-"],
         "claude": ["--print","--resume",session,"--output-format","json"],
@@ -286,7 +293,10 @@ def run_agent(link, text, *, delivery_only=False):
     }
     if delivery_only:
         if agent == "codex":
-            commands["codex"] = codex_probe(cwd,session)
+            commands["codex"] = codex_readonly(cwd, session,
+                "This turn is a read-only CI delivery test. Do not use tools, edit files, "
+                "or act on the repair request. Reply with only CI_BRIEF_RECEIVED followed "
+                "by a space and the exact last line of the user message.")
         elif agent == "claude":
             commands["claude"] += ["--safe-mode","--strict-mcp-config","--no-chrome",
                                    "--permission-mode","dontAsk","--tools",""]

@@ -1,6 +1,6 @@
 const states = {
   waiting: "Waiting", needs_review: "Needs review",
-  passed_on_rerun: "Passed on rerun", repeated_failure: "Repeated failure",
+  passed_on_rerun: "Passed on retry", repeated_failure: "Repeated failure",
 };
 const labels = {
   test_failure: "Test failure", runner_error: "Runner error",
@@ -65,6 +65,8 @@ function sourceName(event) {
 function statusMessage(item) {
   const first = item.timeline.find(e => e.step === "waiting_for_rerun");
   const rerun = item.timeline.find(e => e.step === "rerun_recorded");
+  if (rerun?.identity?.repair_of && item.status === "passed_on_rerun")
+    return "CI passed on repair commit " + rerun.identity.head_sha.slice(0, 10) + " in run #" + rerun.identity.run + ".";
   if (item.status === "waiting") return "Waiting for a rerun until " + dateText(item.deadline_epoch, true) + ".";
   if (item.status === "passed_on_rerun") return "The rerun passed after the initial failure.";
   if (item.status === "repeated_failure") return "Both attempts failed with the same diagnosis.";
@@ -112,6 +114,8 @@ function eventDetails(event, analysis) {
     ["Source", event.source || "fixture"],
     ["Worker attempt", event.processing_attempt],
     ["Job ID", event.identity?.job_id],
+    ["Workflow run", event.identity?.run],
+    ["Commit", event.identity?.head_sha],
     ["Received", event.received != null ? new Date(event.received * 1000).toISOString() : null],
     ["Model", analysis?.model],
     ["Fallback reason", analysis?.fallback_reason],
@@ -142,12 +146,19 @@ function timelineEntry(event) {
     title = "Rerun passed";
     symbol = event.status;
   }
+  if (event.identity?.repair_of && event.step === "rerun_recorded")
+    title = event.status === "passed_on_rerun" ? "Repair passed CI" : "Repair failed CI";
   const heading = node("div", "event-title", node("h3", "", title));
   if (event.run_attempt) heading.append(node("span", "attempt", "Attempt " + event.run_attempt));
   const time = node("time", "", dateText(event.received));
   time.title = dateText(event.received, true);
   heading.append(time);
   const body = node("div", "event-body", heading);
+  const id = event.identity;
+  if (event.source === "github" && id?.run && id?.job_id && id?.head_sha) {
+    const href = "https://github.com/" + id.repository + "/actions/runs/" + id.run + "/job/" + id.job_id;
+    body.append(anchor(href, "hint", id.head_sha.slice(0, 10) + " · Run #" + id.run));
+  }
   if (analysis) {
     const provider = modes[analysis.mode] || analysis.mode;
     const model = analysis.model === "qwen2.5-0.5b-instruct-q4_0" ? "Qwen2.5 0.5B" : analysis.model;
@@ -170,7 +181,7 @@ function comparison(first, rerun) {
   const table = node("table", "comparison");
   table.setAttribute("aria-label", "Attempt comparison");
   const header = node("tr", "");
-  for (const label of ["", "Initial failure", "Rerun"]) {
+  for (const label of ["", "Initial failure", rerun.identity?.repair_of ? "Repair" : "Rerun"]) {
     const th = node("th", "", label);
     th.scope = "col";
     header.append(th);

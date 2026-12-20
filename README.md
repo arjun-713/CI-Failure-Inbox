@@ -70,6 +70,24 @@ The hook compares HEAD at the start and end of the turn for the same checkout an
 
 The relay records at most one handoff per repository and commit in a workspace. It runs separately from CI diagnosis and never retries an uncertain launch. For Claude Code, it requires a successful JSON response with the same session ID before marking delivery as sent. Check the agent's session and the CI outcome to verify a fix. This integration resumes a session through the CLI. Whether an already open editor refreshes depends on that tool.
 
+### Autonomous repair on a trusted push branch
+
+Start the dashboard and worker with `./run-local.sh start`, connect the repository, and sign in to `gh` and Codex locally. Run the watcher in a second terminal from this project. For an installed package, replace the Python invocation and database option with `ci-failure-inbox autopilot`.
+
+```sh
+.venv/bin/python inbox.py --db "$HOME/.ci-failure-inbox/inbox.sqlite" autopilot \
+  --repo owner/project --branch feature/scoring --workflow tests.yml \
+  --file lib/scoring.ts --once
+```
+
+Start with one clean checkout and a unique matching primary Codex session, before branching or on the target branch. The watcher pins the session at startup. It accepts an exact commit match or a same-branch parent match, including a sole direct-parent candidate whose timestamp moved after a follow-up turn. Keep the trusted branch checked out while working. Only your own GitHub push runs for the selected workflow qualify. The default branch, main and master are excluded. The watcher may pick up the current failed HEAD when started.
+
+The watcher uses the GitHub CLI to fetch the failed job log. The dashboard worker must produce a cited diagnosis without fallback. Codex receives the brief and contents of the permitted file through the local CLI account. This can incur provider usage. Use a trusted repository and a source file safe to share. Codex can decline or submit one exact text replacement and a commit subject. The watcher creates a single-file child commit in a separate Git index and pushes it only if the remote still points to the failure. The first matching workflow result for that child completes the original incident. Only a successful workflow and matching job count as recovery.
+
+Use Ctrl+C to stop and the same command to resume. The SQLite checkpoint survives restarts. An interrupted agent turn, ambiguous failure, moved checkout or failed repair requires review. The watcher never loops on an unsuccessful fix. Omit `--once` to continue watching for subsequent pushes after a successful repair. This command is separate from the dashboard's PR watch and uses the same local database.
+
+See the [Wordle Rally live test](eval/wordle-rally-handoff.md).
+
 ### Optional PR review
 
 The first `./run-local.sh start` downloads and verifies [Qwen3.5 9B Q4_K_M](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF) (about 5.7 GB). The launcher serves it through llama.cpp on loopback port 9931. The worker and the PR reviewer share the model. Use `INBOX_MODEL_PROFILE=baseline` for the smaller Qwen2.5 0.5B CI profile, which disables local PR reviews.

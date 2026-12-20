@@ -133,6 +133,8 @@ class Match:
     sha: str
     updated: float
     confidence: str
+    recorded_branch: str | None
+    recorded_sha: str | None
 
     def token(self, workspace, repo):
         # Recomputed on connection. Changing users, commits, directories or sessions invalidates it.
@@ -189,7 +191,8 @@ def discover(repo, home=None):
                     confidence = "coauthor"
                 elif nearby:
                     confidence = "recent"
-            found[agent,sid,path] = Match(agent,sid,path,branch,sha,when,confidence)
+            found[agent,sid,path] = Match(agent,sid,path,branch,sha,when,confidence,
+                                          recorded_branch,recorded_sha)
     order = {"commit":0,"coauthor":1,"parent":2,"recent":3,"folder":4}
     return checkouts, sorted(found.values(),key=lambda m:(order[m.confidence],-m.updated))[:40]
 

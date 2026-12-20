@@ -28,3 +28,14 @@ The read-only Codex turn queried tool availability, explained the mismatch and r
 The [second job](https://github.com/arjun-713/wordle-rally/actions/runs/50271068735/job/155055928655) used the correct expected value by design. After reopening SQLite, the inbox recorded attempt two against the same incident and set `passed_on_rerun`. Reimporting the jobs queued zero additional events. There was one incident and one repair request. The temporary branch was removed locally and remotely. Wordle Rally’s `main` stayed at `a17f6e7d8c`.
 
 This run tested delivery and recovery. It did not exercise an unattended PR watch, establish attribution for an arbitrary new branch, or test an autonomous code fix.
+
+## Autonomous repair on a second temporary branch
+
+The local push watcher selected the primary Codex session before the branch was created. The initial commit introduced a scoring regression and a workflow that checked bonus and flat points for all six guesses. The test operator pushed the failure and observed the watcher. No manual import, prompt, fix, or rerun was needed.
+
+| GitHub Actions job | Commit | Observation |
+| --- | --- | --- |
+| [Initial failure](https://github.com/arjun-713/wordle-rally/actions/runs/50283063732/job/155093949447) | `619ddab6b6` | Local Qwen3.5 9B cited lines 150, 152 and 162. The first bonus guess scored 7 instead of 6. |
+| [Repair passed](https://github.com/arjun-713/wordle-rally/actions/runs/50283197051/job/155094406743) | `8665360573` | All 12 unchanged assertions passed on the first attempt of a new run. |
+
+Codex requested publication of a one-line correction in `lib/scoring.ts`, changing `8 - attempt` to `7 - attempt`. The watcher executed the scoped Git action and linked both jobs to one incident in the local dashboard. No other file changed in the repair. The temporary branch was removed and main stayed at `a17f6e7d8c`. This was one deliberately introduced bug in a trusted branch. The result demonstrates the complete path for this case, without establishing a general repair success rate.

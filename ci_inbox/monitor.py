@@ -43,6 +43,10 @@ CREATE INDEX IF NOT EXISTS activity_head ON activity_commits(repository, head, k
 CREATE TABLE IF NOT EXISTS ci_watch (
     repository TEXT PRIMARY KEY COLLATE NOCASE, since REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS push_watch (
+    repository TEXT COLLATE NOCASE, branch TEXT, state TEXT NOT NULL,
+    PRIMARY KEY(repository,branch)
+);
 CREATE TABLE IF NOT EXISTS ci_follow (
     repository TEXT NOT NULL COLLATE NOCASE, run TEXT NOT NULL,
     imported INTEGER NOT NULL DEFAULT 0, next_check REAL NOT NULL DEFAULT 0,
@@ -270,6 +274,7 @@ def update(db, name, action, scope=None):
         if not repo:
             raise ValueError("Repository no longer connected.")
         if action == "disconnect":
+            db.execute("DELETE FROM push_watch WHERE repository=?", (name,))
             db.execute("DELETE FROM commit_checks WHERE repository=?", (name,))
             db.execute("DELETE FROM coding_sessions WHERE repository=?", (name,))
             db.execute("DELETE FROM session_starts WHERE repository=?", (name,))

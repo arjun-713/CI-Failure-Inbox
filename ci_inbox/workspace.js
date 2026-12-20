@@ -11,7 +11,7 @@ const pages = {
 const scopes = {all: "Maintainer · all contributors", mine: "All my activity", pull: "My pull requests", push: "My pushes"};
 const page = location.pathname.slice(1);
 const [title, description, kind] = pages[page];
-const stateNames = {needs_review: "Needs review", repeated_failure: "Repeated failure", waiting: "Waiting", passed_on_rerun: "Passed on rerun"};
+const stateNames = {needs_review: "Needs review", repeated_failure: "Repeated failure", waiting: "Waiting", passed_on_rerun: "Passed on retry"};
 const pretty = status => stateNames[status] || status[0].toUpperCase() + status.slice(1).replaceAll("_", " ");
 const statusTag = status => node("span", "tag " + status, pretty(status));
 const text = (value, cls = "") => node("p", cls, value);
