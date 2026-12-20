@@ -13,3 +13,24 @@ dist/
 .env.*
 .clerk/
 *.workspaces/
+
+# Local credentials, runtime data and tooling
+.envrc
+.env-*
+*.pem
+*.p12
+*.pfx
+*.key
+*.db
+*.db-*
+*.log
+*.jsonl
+*.bundle
+*.zip
+*.tar.gz
+credentials.json
+secrets.json
+.ci-failure-inbox/
+.codex/
+.claude/
+.DS_Store
