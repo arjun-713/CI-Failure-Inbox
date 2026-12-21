@@ -1,5 +1,7 @@
 # CI Failure Inbox
 
+https://github.com/user-attachments/assets/22eb30e0-a18f-42b7-a392-0db01563feea
+
 [![Tests](https://github.com/arjun-713/CI-Failure-Inbox/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/arjun-713/CI-Failure-Inbox/actions/workflows/tests.yml) · Python 3.10+ · SQLite · GitHub Actions
 
 **Follow a failed build from the first error to a verified fix.** CI Failure Inbox runs on your machine. It collects the log lines that explain a failure, keeps the investigation open across restarts, and checks whether the next build actually passed.
